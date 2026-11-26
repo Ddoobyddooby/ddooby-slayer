@@ -23,7 +23,8 @@ Android는 Capacitor 8(`android/`)로 만든다. 필요한 것: Android SDK(`~/L
 | `src/scenes/BattleScene.ts` | 자동 전투, 타격감 연출, 스킬, 보스 |
 | `src/ui/hud.ts` | HTML HUD와 강화·스킬·장비 탭, 팝업 |
 | `tests/` | Vitest. `balance.test.ts`는 스테이지 도달 시간을 출력 |
-| `docs/reference-analysis.md` | 레퍼런스 게임 분석 |
+| `docs/study-guide.md` | 코드 학습 가이드: 읽는 순서, 핵심 로직, 파일·줄 위치 |
+| `docs/idle-rpg-design.md` | 방치형 RPG의 로직, 특징, 설계 규칙 |
 
 ## MVP 범위
 

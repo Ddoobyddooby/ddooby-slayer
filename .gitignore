@@ -2,3 +2,5 @@
 node_modules/
 dist/
 .omc/
+# local-only: reverse-engineering notes about third-party games (not for the public repo)
+docs/reference-analysis.md
