@@ -40,6 +40,21 @@ class Store {
   changed(): void {
     this.cachedStats = null;
     for (const l of this.listeners) l();
+    this.scheduleSave();
+  }
+
+  private saveTimer: ReturnType<typeof setTimeout> | null = null;
+
+  /**
+   * Persist within ~2s of any change. Android can kill the app without firing
+   * pagehide, so the 10s interval alone could lose the last few seconds.
+   */
+  private scheduleSave(): void {
+    if (this.saveTimer) return;
+    this.saveTimer = setTimeout(() => {
+      this.saveTimer = null;
+      this.save();
+    }, 2000);
   }
 
   subscribe(l: Listener): () => void {
