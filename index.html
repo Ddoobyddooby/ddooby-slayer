@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+    <meta name="theme-color" content="#11131f" />
+    <title>ddooby-slayer</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Jua&display=swap" rel="stylesheet" />
+  </head>
+  <body>
+    <div id="app">
+      <header id="hud">
+        <div class="hud-top">
+          <div class="res gold-res"><span class="coin">🪙</span><b id="gold">0</b><small id="passive">+0/s</small></div>
+          <div class="res"><span>💎</span><b id="gems">0</b></div>
+          <button id="settings" aria-label="설정">⚙️</button>
+        </div>
+        <div class="hud-mid">
+          <b id="stage">STAGE 1-1</b>
+          <span id="power">전투력 0</span>
+        </div>
+        <div class="bars">
+          <div id="wave" class="bar wave"><i></i><span id="wave-label">0 / 8</span></div>
+          <button id="boss-btn">보스 도전</button>
+        </div>
+      </header>
+
+      <main id="stage-wrap">
+        <div id="game"></div>
+        <div id="boss-box">
+          <div class="boss-title">👹 BOSS <span id="boss-time">30.0s</span></div>
+          <div id="boss-hp" class="bar boss"><i></i></div>
+        </div>
+        <div id="hero-hp" class="bar hero"><i></i></div>
+        <div id="skillbar"></div>
+      </main>
+
+      <nav id="tabs">
+        <button data-tab="stats" class="on">⚔️ 강화</button>
+        <button data-tab="skills">🌀 스킬</button>
+        <button data-tab="gear">🗡️ 장비</button>
+      </nav>
+      <section id="panel"></section>
+      <div id="modal"></div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

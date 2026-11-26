@@ -1,0 +1,114 @@
+/**
+ * All tunable numbers live here. Values are ddooby-slayer's own — tuned with
+ * tests/balance.test.ts, not copied from reference games.
+ */
+
+export type StatId = 'atk' | 'hp' | 'regen' | 'aspd' | 'critRate' | 'critDmg' | 'multiShot';
+
+export interface StatDef {
+  id: StatId;
+  name: string;
+  /** Max upgrade level (Infinity for exponential stats). */
+  maxLevel: number;
+  /** Stage (1-based) at which the stat becomes upgradable. */
+  unlockStage: number;
+  costBase: number;
+  costGrowth: number;
+}
+
+export const STATS: readonly StatDef[] = [
+  { id: 'atk', name: '공격력', maxLevel: Infinity, unlockStage: 1, costBase: 6, costGrowth: 1.07 },
+  { id: 'hp', name: '체력', maxLevel: Infinity, unlockStage: 1, costBase: 6, costGrowth: 1.07 },
+  { id: 'regen', name: '체력 회복', maxLevel: Infinity, unlockStage: 3, costBase: 10, costGrowth: 1.07 },
+  { id: 'aspd', name: '공격 속도', maxLevel: 200, unlockStage: 5, costBase: 40, costGrowth: 1.12 },
+  { id: 'critRate', name: '치명타 확률', maxLevel: 500, unlockStage: 8, costBase: 60, costGrowth: 1.075 },
+  { id: 'critDmg', name: '치명타 피해', maxLevel: Infinity, unlockStage: 12, costBase: 120, costGrowth: 1.075 },
+  { id: 'multiShot', name: '연속 베기', maxLevel: 300, unlockStage: 16, costBase: 300, costGrowth: 1.085 },
+];
+
+export const HERO = {
+  atkBase: 10,
+  atkGrowth: 1.05,
+  hpBase: 120,
+  hpGrowth: 1.05,
+  regenBase: 2,
+  regenGrowth: 1.05,
+  aspdBase: 1.0, // attacks per second
+  aspdPerLevel: 0.01,
+  critRateBase: 0.05,
+  critRatePerLevel: 0.001, // +0.1%p
+  critDmgBase: 1.5,
+  critDmgPerLevel: 0.01, // +1%p
+  multiShotPerLevel: 0.001, // chance of a second hit
+} as const;
+
+export const STAGE = {
+  perChapter: 10,
+  mobsPerStage: 8,
+  mobHpBase: 18,
+  mobHpGrowth: 1.17,
+  mobAtkBase: 4,
+  mobAtkGrowth: 1.13,
+  bossHpMul: 10,
+  bossAtkMul: 2.5,
+  bossTimeSec: 30,
+  goldBase: 3,
+  goldGrowth: 1.18,
+  bossGoldMul: 8,
+  bossGemReward: 5,
+} as const;
+
+export const IDLE = {
+  minSecToShow: 60,
+  maxSec: 12 * 3600,
+  /** Estimated mob kills per minute used for offline gold. */
+  killsPerMin: 10,
+  gemsPerHour: 2,
+  /** Passive income while playing: mob-gold of the best cleared stage per second. */
+  passiveMobGoldPerSec: 0.2,
+} as const;
+
+export type Rarity = 0 | 1 | 2 | 3 | 4;
+export const RARITY_NAMES = ['일반', '고급', '희귀', '영웅', '전설'] as const;
+export const RARITY_COLORS = ['#b8c0cc', '#5fd068', '#4aa3ff', '#b46bff', '#ffb02e'] as const;
+
+export const GEAR = {
+  tiersPerRarity: 4,
+  /** Weight per rarity for a single draw (sum need not be 1). */
+  rarityWeights: [62, 26, 9, 2.6, 0.4] as const,
+  drawCostGem: 30,
+  draw10CostGem: 270,
+  /** Owned effect (all owned items stack): % atk/hp at level 1, by rarity+tier index. */
+  ownedBase: 0.02,
+  ownedTierGrowth: 1.25,
+  equipMulOfOwned: 3,
+  levelBonus: 0.5, // each gear level adds +50% of base effect
+  maxLevel: 20,
+} as const;
+
+export type SkillId = 'slash' | 'whirl' | 'thunder' | 'rage';
+
+export interface SkillDef {
+  id: SkillId;
+  name: string;
+  desc: string;
+  unlockStage: number;
+  cooldown: number;
+  /** Damage as multiple of attack (per hit). Rage is a buff and uses buff fields. */
+  dmgMul: number;
+  dmgMulPerLevel: number;
+  hits: number;
+  buffAtkMul?: number;
+  buffDuration?: number;
+  costBase: number;
+  costGrowth: number;
+}
+
+export const SKILLS: readonly SkillDef[] = [
+  { id: 'slash', name: '참격파', desc: '전방에 강력한 검기를 날린다', unlockStage: 2, cooldown: 6, dmgMul: 4, dmgMulPerLevel: 0.6, hits: 1, costBase: 50, costGrowth: 1.15 },
+  { id: 'whirl', name: '회전베기', desc: '주변 적을 여러 번 벤다', unlockStage: 6, cooldown: 10, dmgMul: 1.6, dmgMulPerLevel: 0.25, hits: 5, costBase: 400, costGrowth: 1.15 },
+  { id: 'thunder', name: '낙뢰', desc: '모든 적에게 번개를 내리꽂는다', unlockStage: 11, cooldown: 14, dmgMul: 8, dmgMulPerLevel: 1.2, hits: 1, costBase: 3000, costGrowth: 1.16 },
+  { id: 'rage', name: '광폭화', desc: '잠시 공격력이 크게 오른다', unlockStage: 15, cooldown: 25, dmgMul: 0, dmgMulPerLevel: 0, hits: 0, buffAtkMul: 1.5, buffDuration: 8, costBase: 8000, costGrowth: 1.17 },
+];
+
+export const RAGE_BUFF_PER_LEVEL = 0.1;
