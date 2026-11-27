@@ -24,6 +24,7 @@ export function upgradeStat(s: GameState, id: StatId, count: number): number {
   s.gold = s.gold.sub(statCostN(id, s.statLevels[id], n));
   if (s.gold.isNeg()) s.gold = s.gold.mul(0); // guard float drift
   s.statLevels[id] += n;
+  s.counters.upgrades += n;
   return n;
 }
 
@@ -33,6 +34,7 @@ export function learnSkill(s: GameState, id: SkillId): boolean {
   if (s.gold.cmp(cost) < 0) return false;
   s.gold = s.gold.sub(cost);
   s.skillLevels[id] += 1;
+  s.counters.skillUps += 1;
   return true;
 }
 
@@ -70,6 +72,7 @@ export function drawGear(s: GameState, count: 1 | 10, rng: Rng): GearKey[] | nul
   const cost = count === 10 ? GEAR.draw10CostGem : GEAR.drawCostGem;
   if (s.gems < cost) return null;
   s.gems -= cost;
+  s.counters.draws += count;
   const out: GearKey[] = [];
   for (let i = 0; i < count; i++) {
     const k = rollGear(rng);
@@ -126,6 +129,7 @@ export function mobKilled(s: GameState): void {
   s.gold = s.gold.add(info.goldPerMob);
   s.stageKills = Math.min(STAGE.mobsPerStage, s.stageKills + 1);
   s.totalKills += 1;
+  s.counters.kills += 1;
 }
 
 export function bossReady(s: GameState): boolean {
@@ -136,6 +140,7 @@ export function bossKilled(s: GameState): void {
   const info = stageInfo(s.stage);
   s.gold = s.gold.add(info.goldPerBoss);
   s.gems += STAGE.bossGemReward;
+  s.counters.bossKills += 1;
   s.stage += 1;
   s.bestStage = Math.max(s.bestStage, s.stage);
   s.stageKills = 0;
@@ -158,6 +163,7 @@ export function heroDied(s: GameState): void {
 export function tickPassive(s: GameState, seconds: number): Big {
   const amount = passiveGoldPerSec(s).mul(seconds);
   s.gold = s.gold.add(amount);
+  s.counters.playSec += seconds;
   return amount;
 }
 

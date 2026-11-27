@@ -178,7 +178,7 @@ describe('passive income', () => {
     const s = newGame(0);
     s.bestStage = 21;
     const perSec = passiveGoldPerSec(s);
-    expect(perSec.ratio(stageInfo(20).goldPerMob)).toBeCloseTo(0.2);
+    expect(perSec.ratio(stageInfo(20).goldPerMob)).toBeCloseTo(IDLE.passiveMobGoldPerSec);
     const added = tickPassive(s, 10);
     expect(added.ratio(perSec)).toBeCloseTo(10);
     expect(s.gold.cmp(added)).toBe(0);

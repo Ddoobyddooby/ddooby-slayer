@@ -14,6 +14,31 @@ export interface OwnedGear {
   copies: number; // spare duplicates usable for leveling
 }
 
+/** Lifetime activity counters. Quests measure progress against these. */
+export interface Counters {
+  kills: number;
+  bossKills: number;
+  upgrades: number;
+  skillUps: number;
+  draws: number;
+  dungeons: number;
+  playSec: number;
+}
+
+export type CounterId = keyof Counters;
+
+export function emptyCounters(): Counters {
+  return { kills: 0, bossKills: 0, upgrades: 0, skillUps: 0, draws: 0, dungeons: 0, playSec: 0 };
+}
+
+/** Per-day state: quest baseline + dungeon keys. Rolled over at local midnight. */
+export interface DailyState {
+  day: string; // local YYYY-M-D
+  base: Counters; // counters at the start of the day
+  claimed: string[]; // daily quest ids already claimed ('all' = completion bonus)
+  keys: { gold: number; gem: number };
+}
+
 export interface GameState {
   version: 1;
   gold: Big;
@@ -32,6 +57,13 @@ export interface GameState {
   equipped: Record<GearType, string | null>;
   lastSeen: number; // epoch ms
   totalKills: number;
+  counters: Counters;
+  /** Empty `day` means "not started yet"; rollDaily() fills it on first tick. */
+  daily: DailyState;
+  /** Achievement id → number of tiers already claimed. */
+  achClaimed: Record<string, number>;
+  /** Next gem-dungeon level to challenge (1-based). */
+  gemDungeonLevel: number;
 }
 
 export function gearId(k: GearKey): string {
@@ -60,6 +92,10 @@ export function newGame(now = Date.now()): GameState {
     equipped: { weapon: null, armor: null },
     lastSeen: now,
     totalKills: 0,
+    counters: emptyCounters(),
+    daily: { day: '', base: emptyCounters(), claimed: [], keys: { gold: 0, gem: 0 } },
+    achClaimed: {},
+    gemDungeonLevel: 1,
   };
 }
 
@@ -81,6 +117,12 @@ export function deserialize(raw: string, now = Date.now()): GameState {
     skillLevels: { ...base.skillLevels, ...(d.skillLevels ?? {}) },
     gear: d.gear ?? {},
     equipped: { ...base.equipped, ...(d.equipped ?? {}) },
+    // saves from before quests existed: seed kills so kill achievements count past play
+    counters: { ...base.counters, kills: d.totalKills ?? 0, ...(d.counters ?? {}) },
+    daily: d.daily
+      ? { ...base.daily, ...d.daily, base: { ...base.counters, ...d.daily.base }, keys: { ...base.daily.keys, ...d.daily.keys } }
+      : base.daily,
+    achClaimed: d.achClaimed ?? {},
   };
 }
 

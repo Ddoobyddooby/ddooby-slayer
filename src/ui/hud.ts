@@ -24,9 +24,22 @@ import {
   type IdleReward,
 } from '../core/formulas';
 import { gearId, parseGearId, type GearKey } from '../core/state';
+import { DUNGEON, gemDungeonInfo, goldDungeonInfo, type DungeonKind } from '../core/dungeon';
+import {
+  ACHIEVEMENTS,
+  DAILY_QUESTS,
+  achievementView,
+  claimAchievement,
+  claimDaily,
+  claimableCount,
+  dailyAllView,
+  dailyViews,
+  type QuestView,
+} from '../core/quests';
+import type { DungeonResult } from '../scenes/BattleScene';
 import { store } from '../game/store';
 
-type Tab = 'stats' | 'skills' | 'gear';
+type Tab = 'stats' | 'skills' | 'gear' | 'quests' | 'dungeon';
 type BuyMode = 1 | 10 | 'max';
 
 const $ = <T extends HTMLElement>(sel: string) => document.querySelector(sel) as T;
@@ -35,6 +48,8 @@ let tab: Tab = 'stats';
 let buyMode: BuyMode = 1;
 let renderQueued = false;
 let onChallengeBoss: () => void = () => {};
+let enterDungeon: (kind: DungeonKind) => boolean = () => false;
+let inDungeon: () => boolean = () => false;
 
 const SKILL_ICONS: Record<SkillId, string> = { slash: '🌊', whirl: '🌀', thunder: '⚡', rage: '🔥' };
 const STAT_ICONS: Record<StatId, string> = {
@@ -47,8 +62,15 @@ const STAT_ICONS: Record<StatId, string> = {
   multiShot: '✨',
 };
 
-export function mountHud(opts: { onChallengeBoss: () => void }): void {
+export function mountHud(opts: {
+  onChallengeBoss: () => void;
+  enterDungeon: (kind: DungeonKind) => boolean;
+  inDungeon: () => boolean;
+}): void {
   onChallengeBoss = opts.onChallengeBoss;
+  enterDungeon = opts.enterDungeon;
+  inDungeon = opts.inDungeon;
+  window.addEventListener('dungeon-end', (ev) => showDungeonResult((ev as CustomEvent<DungeonResult>).detail));
   $('#tabs').addEventListener('click', (ev) => {
     const btn = (ev.target as HTMLElement).closest<HTMLElement>('[data-tab]');
     if (!btn) return;
@@ -56,6 +78,7 @@ export function mountHud(opts: { onChallengeBoss: () => void }): void {
     queueRender();
   });
   $('#panel').addEventListener('click', onPanelClick);
+  setupHoldRepeat($('#panel'));
   $('#modal').addEventListener('click', onModalClick);
   $('#boss-btn').addEventListener('click', () => onChallengeBoss());
   $('#skillbar').innerHTML = SKILLS.map(
@@ -96,8 +119,16 @@ function tick(): void {
   const b = store.battle;
   $('#hero-hp i').style.width = `${(b.heroHpRatio * 100).toFixed(1)}%`;
   const bossBox = $('#boss-box');
-  bossBox.classList.toggle('active', b.bossActive);
-  if (b.bossActive) {
+  const d = b.dungeon;
+  bossBox.classList.toggle('active', b.bossActive || !!d);
+  if (d) {
+    $('#boss-name').textContent = d.title;
+    $('#boss-time').textContent = `${d.timeLeft.toFixed(1)}s`;
+    $('#boss-hp').style.display = d.hpRatio === null ? 'none' : '';
+    if (d.hpRatio !== null) $('#boss-hp i').style.width = `${(d.hpRatio * 100).toFixed(1)}%`;
+  } else if (b.bossActive) {
+    $('#boss-name').textContent = '👹 BOSS';
+    $('#boss-hp').style.display = '';
     $('#boss-hp i').style.width = `${(b.bossHpRatio * 100).toFixed(1)}%`;
     $('#boss-time').textContent = `${b.bossTimeLeft.toFixed(1)}s`;
   }
@@ -128,10 +159,21 @@ function render(): void {
   $('#wave-label').textContent = ready ? (s.autoBoss ? '보스 등장!' : '보스 도전 가능') : `${s.stageKills} / ${STAGE.mobsPerStage}`;
   $('#boss-btn').classList.toggle('show', !s.autoBoss);
 
-  document.querySelectorAll<HTMLElement>('#tabs [data-tab]').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
+  const claimable = claimableCount(s) > 0;
+  document.querySelectorAll<HTMLElement>('#tabs [data-tab]').forEach((b) => {
+    b.classList.toggle('on', b.dataset.tab === tab);
+    if (b.dataset.tab === 'quests') b.classList.toggle('dot', claimable);
+  });
   const panel = $('#panel');
   const scroll = panel.scrollTop;
-  panel.innerHTML = tab === 'stats' ? renderStats() : tab === 'skills' ? renderSkills() : renderGear();
+  const renderers: Record<Tab, () => string> = {
+    stats: renderStats,
+    skills: renderSkills,
+    gear: renderGear,
+    quests: renderQuests,
+    dungeon: renderDungeon,
+  };
+  panel.innerHTML = renderers[tab]();
   panel.scrollTop = scroll;
 }
 
@@ -206,6 +248,89 @@ function renderSkills(): string {
   }).join('');
 }
 
+// ---------- quests ----------
+
+function untilMidnight(): string {
+  const now = new Date();
+  const end = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).getTime();
+  const min = Math.max(0, Math.floor((end - now.getTime()) / 60000));
+  return `${Math.floor(min / 60)}시간 ${min % 60}분 후 초기화`;
+}
+
+function questRow(v: QuestView, icon: string, action: string, fmt: (n: number) => string = (n) => n.toLocaleString('en-US')): string {
+  const pct = Math.min(100, (v.progress / v.goal) * 100);
+  const btn = v.claimed
+    ? `<button class="buy off" disabled><span>완료</span></button>`
+    : `<button class="buy ${v.done ? 'gold' : 'off'}" data-action="${action}" data-id="${v.id}"><span>${v.done ? '받기' : '진행 중'}</span><span class="cost">💎 ${v.gems}</span></button>`;
+  return `<div class="row quest ${v.claimed ? 'claimed' : ''}">
+    <b class="ico">${icon}</b>
+    <div class="meta"><b>${v.label}</b><div class="qbar"><i style="width:${pct.toFixed(1)}%"></i><span>${fmt(v.progress)} / ${fmt(v.goal)}</span></div></div>
+    ${btn}
+  </div>`;
+}
+
+function renderQuests(): string {
+  const s = store.state;
+  const minutes = (n: number) => `${Math.floor(n / 60)}분`;
+  const daily = dailyViews(s)
+    .map((v) => {
+      const def = DAILY_QUESTS.find((q) => q.id === v.id)!;
+      return questRow(v, '📜', 'qclaim', def.counter === 'playSec' ? minutes : undefined);
+    })
+    .join('');
+  const all = questRow(dailyAllView(s), '🎁', 'qclaim');
+  const ach = ACHIEVEMENTS.map((a) => questRow(achievementView(s, a), '🏆', 'aclaim')).join('');
+  return `<div class="row-head"><span>일일 퀘스트</span><span>${untilMidnight()}</span></div>${daily}${all}
+    <div class="row-head sec"><span>업적 · 달성할수록 목표와 보상이 커져요</span></div>${ach}`;
+}
+
+// ---------- dungeons ----------
+
+function renderDungeon(): string {
+  const s = store.state;
+  const busy = inDungeon();
+  const btn = (kind: DungeonKind) => {
+    const keys = s.daily.keys[kind];
+    const label = busy ? '진행 중' : keys > 0 ? '입장' : '열쇠 없음';
+    return `<button class="buy wide ${kind === 'gold' ? 'gold' : ''} ${busy || keys <= 0 ? 'off' : ''}" data-action="dungeon" data-kind="${kind}">${label}</button>`;
+  };
+  const g = goldDungeonInfo(s);
+  const lv = s.gemDungeonLevel;
+  const m = gemDungeonInfo(lv);
+  return `<div class="row-head"><span>열쇠는 매일 자정에 ${DUNGEON.keysPerDay}개씩 충전돼요</span></div>
+    <div class="dg gold">
+      <div class="dg-h"><b>💰 황금 동굴</b><span class="key">🔑 ${s.daily.keys.gold} / ${DUNGEON.keysPerDay}</span></div>
+      <p>${DUNGEON.durationSec}초 동안 몰려오는 황금 고블린을 쓰러뜨린 만큼 골드를 받아요.</p>
+      <small>처치당 🪙 ${g.goldPerKill.format()} · 입장 시 열쇠 1개 사용</small>
+      ${btn('gold')}
+    </div>
+    <div class="dg gem">
+      <div class="dg-h"><b>💎 보석 광산 <em>Lv.${lv}</em></b><span class="key">🔑 ${s.daily.keys.gem} / ${DUNGEON.keysPerDay}</span></div>
+      <p>${DUNGEON.durationSec}초 안에 수정 골렘을 쓰러뜨리면 보석을 받고 다음 단계가 열려요.</p>
+      <small>보스 체력 ${m.bossHp.format()} · 클리어 보상 💎 ${m.gems} · 실패하면 열쇠가 줄지 않아요</small>
+      ${btn('gem')}
+    </div>`;
+}
+
+function showDungeonResult(r: DungeonResult): void {
+  if (r.kind === 'gold') {
+    openModal(`<h3>💰 황금 동굴</h3>
+      <p class="idle-time">고블린 ${r.kills}마리를 쓰러뜨렸어요</p>
+      <div class="idle-rw"><span>🪙 ${r.gold}</span></div>
+      <button class="buy wide gold" data-action="close">확인</button>`);
+  } else if (r.cleared) {
+    openModal(`<h3>💎 보석 광산 Lv.${r.level} 클리어!</h3>
+      <p class="idle-time">다음 단계 Lv.${r.level + 1}이 열렸어요</p>
+      <div class="idle-rw"><span>💎 ${r.gems}</span></div>
+      <button class="buy wide gold" data-action="close">확인</button>`);
+  } else {
+    openModal(`<h3>💎 보석 광산 Lv.${r.level} 실패</h3>
+      <p class="idle-time">열쇠는 그대로예요. 더 강해져서 다시 도전하세요!</p>
+      <button class="buy wide" data-action="close">확인</button>`);
+  }
+  store.changed();
+}
+
 function gearName(k: GearKey): string {
   const kind = k.type === 'weapon' ? '검' : '갑옷';
   return `${RARITY_NAMES[k.rarity]} ${kind} ${k.tier + 1}`;
@@ -264,15 +389,13 @@ function onPanelClick(ev: Event): void {
     case 'mode':
       buyMode = el.dataset.mode === 'max' ? 'max' : (Number(el.dataset.mode) as BuyMode);
       break;
-    case 'stat': {
-      const id = el.dataset.id as StatId;
-      const n = buyMode === 'max' ? Infinity : buyMode;
-      if (upgradeStat(s, id, n) > 0) pulse(el);
-      else shake(el);
-      break;
-    }
+    case 'stat':
     case 'skill':
-      if (learnSkill(s, el.dataset.id as SkillId)) pulse(el);
+      if (suppressClick) {
+        suppressClick = false;
+        return;
+      }
+      if (buyOnce(el.dataset.action, el.dataset.id!)) pulse(el);
       else shake(el);
       break;
     case 'draw': {
@@ -284,11 +407,91 @@ function onPanelClick(ev: Event): void {
     case 'equipbest':
       equipBest(s);
       break;
+    case 'qclaim':
+      if (claimDaily(s, el.dataset.id!) > 0) pulse(el);
+      else shake(el);
+      break;
+    case 'aclaim':
+      if (claimAchievement(s, el.dataset.id!) > 0) pulse(el);
+      else shake(el);
+      break;
+    case 'dungeon':
+      if (!enterDungeon(el.dataset.kind as DungeonKind)) shake(el);
+      break;
     case 'gear':
       showGearDetail(el.dataset.id!);
       break;
   }
   store.changed();
+}
+
+/** One stat/skill purchase. Shared by tap and hold-repeat. */
+function buyOnce(action: string, id: string): boolean {
+  const s = store.state;
+  if (action === 'stat') return upgradeStat(s, id as StatId, buyMode === 'max' ? Infinity : buyMode) > 0;
+  return learnSkill(s, id as SkillId);
+}
+
+// ---------- hold to repeat ----------
+
+const HOLD_DELAY_MS = 350; // press this long before repeating starts
+const REPEAT_START_MS = 150; // first repeat interval
+const REPEAT_MIN_MS = 40; // fastest interval after accelerating
+const MOVE_CANCEL_PX = 10; // finger moved this far = scrolling, not holding
+
+let suppressClick = false;
+
+/**
+ * Long-press on a stat/skill buy button repeats the purchase, speeding up over time.
+ * A short tap still goes through the normal click handler. The panel re-renders
+ * on every purchase (buttons are replaced), so we remember action+id and look the
+ * button up again for feedback.
+ */
+function setupHoldRepeat(panel: HTMLElement): void {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let startX = 0;
+  let startY = 0;
+
+  const stop = () => {
+    if (timer) clearTimeout(timer);
+    timer = null;
+  };
+
+  panel.addEventListener('pointerdown', (ev) => {
+    const el = (ev.target as HTMLElement).closest<HTMLElement>('[data-action]');
+    const action = el?.dataset.action;
+    if (!el || (action !== 'stat' && action !== 'skill')) return;
+    const id = el.dataset.id!;
+    stop();
+    suppressClick = false;
+    startX = ev.clientX;
+    startY = ev.clientY;
+
+    let interval = REPEAT_START_MS;
+    const step = () => {
+      suppressClick = true; // the release after a hold must not buy once more
+      const ok = buyOnce(action, id);
+      store.changed();
+      const btn = panel.querySelector<HTMLElement>(`[data-action="${action}"][data-id="${id}"]`);
+      if (!ok) {
+        if (btn) shake(btn);
+        return stop();
+      }
+      if (btn) pulse(btn);
+      interval = Math.max(REPEAT_MIN_MS, interval * 0.85);
+      timer = setTimeout(step, interval);
+    };
+    timer = setTimeout(step, HOLD_DELAY_MS);
+  });
+
+  panel.addEventListener('pointermove', (ev) => {
+    if (timer && Math.hypot(ev.clientX - startX, ev.clientY - startY) > MOVE_CANCEL_PX) stop();
+  });
+  for (const type of ['pointerup', 'pointercancel', 'pointerleave'] as const) {
+    panel.addEventListener(type, stop);
+  }
+  // Android long-press would otherwise open a context menu
+  panel.addEventListener('contextmenu', (ev) => ev.preventDefault());
 }
 
 function pulse(el: HTMLElement): void {

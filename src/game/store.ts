@@ -1,6 +1,7 @@
 import { loadGame, saveGame, type GameState } from '../core/state';
 import { heroStats, type HeroStats } from '../core/formulas';
 import type { SkillId } from '../core/balance';
+import { rollDaily } from '../core/quests';
 
 /** Runtime-only battle info the scene publishes for the HUD. */
 export interface BattleView {
@@ -10,6 +11,8 @@ export interface BattleView {
   bossHpRatio: number;
   skillCooldowns: Record<SkillId, number>; // 0..1 remaining fraction
   rageActive: boolean;
+  /** Present while a dungeon run is in progress. */
+  dungeon: { title: string; timeLeft: number; hpRatio: number | null } | null;
 }
 
 type Listener = () => void;
@@ -23,7 +26,11 @@ const storage = (() => {
 })();
 
 class Store {
-  state: GameState = loadGame(storage);
+  state: GameState = (() => {
+    const s = loadGame(storage);
+    rollDaily(s, Date.now()); // fresh keys/quests right away, not after the first battle tick
+    return s;
+  })();
   battle: BattleView = {
     heroHpRatio: 1,
     bossActive: false,
@@ -31,6 +38,7 @@ class Store {
     bossHpRatio: 1,
     skillCooldowns: { slash: 0, whirl: 0, thunder: 0, rage: 0 },
     rageActive: false,
+    dungeon: null,
   };
   private listeners = new Set<Listener>();
   private cachedStats: HeroStats | null = null;

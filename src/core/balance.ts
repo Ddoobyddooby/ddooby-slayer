@@ -44,17 +44,19 @@ export const HERO = {
 
 export const STAGE = {
   perChapter: 10,
-  mobsPerStage: 8,
-  mobHpBase: 18,
+  mobsPerStage: 16,
+  /** Mobs that rush in together. More bodies = more for AoE skills to mow down. */
+  waveSize: 5,
+  mobHpBase: 9,
   mobHpGrowth: 1.17,
   mobAtkBase: 4,
   mobAtkGrowth: 1.13,
-  bossHpMul: 10,
+  bossHpMul: 20, // ×mobHp; doubled when mob HP was halved for bigger waves
   bossAtkMul: 2.5,
   bossTimeSec: 30,
-  goldBase: 3,
+  goldBase: 1.5,
   goldGrowth: 1.18,
-  bossGoldMul: 8,
+  bossGoldMul: 16,
   bossGemReward: 5,
 } as const;
 
@@ -62,10 +64,10 @@ export const IDLE = {
   minSecToShow: 60,
   maxSec: 12 * 3600,
   /** Estimated mob kills per minute used for offline gold. */
-  killsPerMin: 10,
+  killsPerMin: 20,
   gemsPerHour: 2,
   /** Passive income while playing: mob-gold of the best cleared stage per second. */
-  passiveMobGoldPerSec: 0.2,
+  passiveMobGoldPerSec: 0.4,
 } as const;
 
 export type Rarity = 0 | 1 | 2 | 3 | 4;

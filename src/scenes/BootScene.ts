@@ -1,13 +1,22 @@
 import Phaser from 'phaser';
 
-/** Chapter palettes: [sky top, sky bottom, far hills, near ground, mob body]. */
+/**
+ * Chapter palettes: [sky top, sky bottom, hills, ground, mob colour].
+ * Light, flat backdrops so the dark stick figures and big numbers pop.
+ */
 export const CHAPTER_PALETTES: readonly (readonly number[])[] = [
-  [0x1d2b53, 0x7e5ca8, 0x3b3f6b, 0x4a3b2a, 0x6fd36a], // dusk meadow
-  [0x10263a, 0x2f7a8a, 0x1f4e5a, 0x3a4a3a, 0x4fc3f7], // misty lake
-  [0x2a1424, 0xb3503d, 0x5a2a2e, 0x4b2a22, 0xff8a50], // ember canyon
-  [0x0b1020, 0x3a3f8f, 0x24274d, 0x2c2c3a, 0xb388ff], // star ruins
-  [0x1a0f0f, 0x6b1f1f, 0x3a1414, 0x2a1a1a, 0xff5c7a], // blood keep
+  [0xa9d6ec, 0xfdf3dc, 0x93bf98, 0x56704f, 0xd62828], // meadow, red mobs
+  [0xc6d6e6, 0xf1f5f9, 0x98abc0, 0x4e5d6c, 0x7b2cbf], // mist, purple mobs
+  [0xf4b183, 0xfde6cc, 0xcf8a5b, 0x7a4a24, 0x147d73], // canyon, teal mobs
+  [0xbfb3e6, 0xf2ecff, 0x9b88c7, 0x463a6e, 0xe85d04], // dusk ruins, orange mobs
+  [0xeeaa9c, 0xfde3da, 0xc27666, 0x5a2626, 0x1d3557], // crimson keep, navy mobs
 ];
+
+/** Dungeon backdrops (same layout as chapter palettes). */
+export const DUNGEON_PALETTES = {
+  gold: [0xf5d77a, 0xfff4d1, 0xd6a840, 0x6e4c12, 0x8f5d00], // gold cave, dark-amber goblins (gold on gold would vanish)
+  gem: [0xa8e6f5, 0xeafbff, 0x6fbfd8, 0x234e63, 0x0096c7], // crystal mine, crystal golem
+} as const;
 
 export function paletteFor(chapter: number): readonly number[] {
   return CHAPTER_PALETTES[(chapter - 1) % CHAPTER_PALETTES.length];
@@ -20,10 +29,6 @@ export class BootScene extends Phaser.Scene {
   }
 
   create(): void {
-    this.makeHero();
-    this.makeSword();
-    this.makeBlob('mob', 76, 60, 0xffffff, false);
-    this.makeBlob('boss', 170, 140, 0xffffff, true);
     this.makeCircle('spark', 6, 0xffffff);
     this.makeCircle('dot', 3, 0xffffff);
     this.makeCoin();
@@ -33,92 +38,14 @@ export class BootScene extends Phaser.Scene {
     this.makeShadow();
     this.makeHills();
     this.makeGround();
+    this.makeStreak();
+    this.makeRing();
+    this.makeCut();
     this.scene.start('battle');
   }
 
   private g(): Phaser.GameObjects.Graphics {
     return this.make.graphics({ x: 0, y: 0 }, false);
-  }
-
-  private makeHero(): void {
-    const g = this.g();
-    // cape
-    g.fillStyle(0xd94a4a, 1);
-    g.fillTriangle(14, 34, 34, 34, 8, 74);
-    // legs
-    g.fillStyle(0x2b2d42, 1);
-    g.fillRoundedRect(20, 60, 9, 18, 3);
-    g.fillRoundedRect(33, 60, 9, 18, 3);
-    // body armor
-    g.fillStyle(0x8d99ae, 1);
-    g.fillRoundedRect(16, 34, 30, 30, 8);
-    g.fillStyle(0xedf2f4, 1);
-    g.fillRoundedRect(20, 38, 22, 6, 3);
-    // head
-    g.fillStyle(0xffe0bd, 1);
-    g.fillCircle(32, 22, 17);
-    // bandana
-    g.fillStyle(0x3a86ff, 1);
-    g.fillRect(15, 10, 34, 8);
-    g.fillTriangle(15, 12, 4, 6, 6, 20);
-    // eyes
-    g.fillStyle(0x1b1b1b, 1);
-    g.fillCircle(37, 24, 2.6);
-    g.fillCircle(45, 24, 2.6);
-    g.fillStyle(0xff8fa3, 0.8);
-    g.fillCircle(46, 31, 3);
-    g.generateTexture('hero', 64, 80);
-    g.destroy();
-  }
-
-  private makeSword(): void {
-    const g = this.g();
-    g.fillStyle(0xe9f1ff, 1);
-    g.fillTriangle(8, 0, 2, 12, 14, 12);
-    g.fillRect(3, 12, 10, 46);
-    g.fillStyle(0xa8c5ff, 1);
-    g.fillRect(7, 12, 2, 46);
-    g.fillStyle(0xffc845, 1);
-    g.fillRoundedRect(0, 56, 16, 5, 2);
-    g.fillStyle(0x6b4226, 1);
-    g.fillRect(5, 61, 6, 11);
-    g.generateTexture('sword', 16, 72);
-    g.destroy();
-  }
-
-  private makeBlob(key: string, w: number, h: number, color: number, boss: boolean): void {
-    const g = this.g();
-    const top = boss ? 26 : 6;
-    const bh = h - top;
-    if (boss) {
-      g.fillStyle(0xf1e3c8, 1);
-      g.fillTriangle(w * 0.22, top + 18, w * 0.12, 0, w * 0.36, top + 8);
-      g.fillTriangle(w * 0.78, top + 18, w * 0.88, 0, w * 0.64, top + 8);
-    }
-    g.fillStyle(color, 1);
-    g.fillEllipse(w / 2, top + bh * 0.58, w, bh * 0.84);
-    g.fillCircle(w / 2, top + bh * 0.42, bh * 0.4);
-    // shading
-    g.fillStyle(0x000000, 0.12);
-    g.fillEllipse(w / 2, top + bh * 0.82, w * 0.8, bh * 0.26);
-    g.fillStyle(0xffffff, 0.35);
-    g.fillEllipse(w * 0.36, top + bh * 0.3, w * 0.18, bh * 0.14);
-    // eyes look left (toward hero)
-    const ey = top + bh * 0.5;
-    const er = boss ? 9 : 5;
-    g.fillStyle(0xffffff, 1);
-    g.fillCircle(w * 0.3, ey, er + 3);
-    g.fillCircle(w * 0.52, ey, er + 3);
-    g.fillStyle(0x111111, 1);
-    g.fillCircle(w * 0.28, ey + 1, er);
-    g.fillCircle(w * 0.5, ey + 1, er);
-    if (boss) {
-      g.lineStyle(5, 0x111111, 1);
-      g.lineBetween(w * 0.18, ey - 18, w * 0.36, ey - 10);
-      g.lineBetween(w * 0.62, ey - 18, w * 0.44, ey - 10);
-    }
-    g.generateTexture(key, w, h);
-    g.destroy();
   }
 
   private makeCircle(key: string, r: number, color: number): void {
@@ -190,6 +117,34 @@ export class BootScene extends Phaser.Scene {
     draw(9, 0xfff3b0, 0.8);
     draw(4, 0xffffff, 1);
     g.generateTexture('bolt', 48, 320);
+    g.destroy();
+  }
+
+  /** Thin diamond for radial impact streaks. */
+  private makeStreak(): void {
+    const g = this.g();
+    g.fillStyle(0xffffff, 1);
+    g.fillTriangle(0, 4, 24, 0, 24, 8);
+    g.fillTriangle(48, 4, 24, 0, 24, 8);
+    g.generateTexture('streak', 48, 8);
+    g.destroy();
+  }
+
+  private makeRing(): void {
+    const g = this.g();
+    g.lineStyle(6, 0xffffff, 1);
+    g.strokeCircle(50, 50, 46);
+    g.generateTexture('ring', 100, 100);
+    g.destroy();
+  }
+
+  /** Long razor line drawn across a target on a hit. */
+  private makeCut(): void {
+    const g = this.g();
+    g.fillStyle(0xffffff, 1);
+    g.fillTriangle(0, 5, 130, 0, 130, 10);
+    g.fillTriangle(260, 5, 130, 0, 130, 10);
+    g.generateTexture('cut', 260, 10);
     g.destroy();
   }
 

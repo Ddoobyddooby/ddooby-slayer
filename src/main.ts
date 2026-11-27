@@ -16,8 +16,11 @@ const game = new Phaser.Game({
   scene: [BootScene, BattleScene],
 });
 
+const battle = () => game.scene.getScene('battle') as BattleScene;
 mountHud({
-  onChallengeBoss: () => (game.scene.getScene('battle') as BattleScene).challengeBoss(),
+  onChallengeBoss: () => battle().challengeBoss(),
+  enterDungeon: (kind) => battle().startDungeon(kind),
+  inDungeon: () => battle().inDungeon,
 });
 document.querySelector('#settings')?.addEventListener('click', showSettings);
 startAutosave();

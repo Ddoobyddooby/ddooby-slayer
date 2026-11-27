@@ -13,7 +13,7 @@ import { newGame, type GameState } from '../src/core/state';
 function simulate(maxMinutes: number): Map<number, number> {
   const s: GameState = newGame(0);
   const reached = new Map<number, number>([[1, 0]]);
-  const walkSec = 0.8;
+  const walkSec = 2.4 / STAGE.waveSize; // one walk-in per wave, shared by its mobs
   let t = 0;
   const dpsOf = () => {
     const h = heroStats(s);
