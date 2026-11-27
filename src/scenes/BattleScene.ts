@@ -18,6 +18,7 @@ import { store } from '../game/store';
 import { DUNGEON_THEMES, themeFor, type Ambient, type Theme } from './BootScene';
 import { HEAVY_MOVES, HERO_SWINGS, POSES, Stickman, type HeadKind, type HeavyMove, type WeaponKind } from './stickman';
 import { Ragdoll } from './ragdoll';
+import { FxPool } from './fxPool';
 
 export const VIEW_W = 720;
 export const VIEW_H = 600;
@@ -156,12 +157,15 @@ export class BattleScene extends Phaser.Scene {
   private skillGap = 0;
   /** Damage-number pools keyed by style, so a burst reuses Text objects instead of allocating canvases. */
   private dmgPool = new Map<string, DmgText[]>();
+  /** Reused effect images (impact streaks/rings, cuts, smoke, sparks, shurikens). */
+  private fx!: FxPool;
 
   constructor() {
     super('battle');
   }
 
   create(): void {
+    this.fx = new FxPool(this);
     // backdrop, back to front: sky → sun/moon → two mountain ridges → mid silhouettes → near trees → ground
     this.sky = this.add.graphics();
     this.orb = this.add.image(0, 0, 'orb');
@@ -386,8 +390,8 @@ export class BattleScene extends Phaser.Scene {
     for (let i = 0; i < n; i++) {
       const a = this.rng() * Math.PI * 2;
       const d = (big ? 80 : 50) * (0.6 + this.rng() * 0.6);
-      const s = this.add
-        .image(x, y, 'streak')
+      const s = this.fx
+        .acquire(x, y, 'streak')
         .setDepth(21)
         .setRotation(a)
         .setTint(color)
@@ -400,41 +404,41 @@ export class BattleScene extends Phaser.Scene {
         alpha: 0,
         duration: 190,
         ease: 'Quad.Out',
-        onComplete: () => s.destroy(),
+        onComplete: () => this.fx.release(s),
       });
     }
-    const ring = this.add.image(x, y, 'ring').setDepth(21).setScale(0.15).setTint(color).setAlpha(0.9);
+    const ring = this.fx.acquire(x, y, 'ring').setDepth(21).setScale(0.15).setTint(color).setAlpha(0.9);
     this.tweens.add({
       targets: ring,
       scale: big ? 1.15 : 0.7,
       alpha: 0,
       duration: 210,
       ease: 'Quad.Out',
-      onComplete: () => ring.destroy(),
+      onComplete: () => this.fx.release(ring),
     });
   }
 
   /** A razor line slicing across the target. */
   private cutLine(x: number, y: number, big: boolean, color = 0xffffff): void {
-    const cut = this.add
-      .image(x, y, 'cut')
+    const cut = this.fx
+      .acquire(x, y, 'cut')
       .setDepth(23)
       .setAngle(Phaser.Math.Between(-40, 40) + (this.rng() < 0.5 ? 0 : 180))
       .setTint(color)
       .setScale(0, big ? 1.4 : 1);
     this.tweens.add({ targets: cut, scaleX: big ? 1.3 : 0.85, duration: 60, ease: 'Expo.Out' });
-    this.tweens.add({ targets: cut, scaleY: 0, alpha: 0, delay: 70, duration: 150, onComplete: () => cut.destroy() });
+    this.tweens.add({ targets: cut, scaleY: 0, alpha: 0, delay: 70, duration: 150, onComplete: () => this.fx.release(cut) });
   }
 
   private speedLines(): void {
     for (let i = 0; i < 3; i++) {
       const y = GROUND_Y - 40 - this.rng() * 110;
-      const l = this.add
-        .image(this.hero.root.x - this.hero.facing * (20 + i * 16), y, 'streak')
+      const l = this.fx
+        .acquire(this.hero.root.x - this.hero.facing * (20 + i * 16), y, 'streak')
         .setDepth(11)
         .setScale(2.2, 0.5)
         .setAlpha(0.8);
-      this.tweens.add({ targets: l, x: l.x - this.hero.facing * 60, alpha: 0, duration: 170, onComplete: () => l.destroy() });
+      this.tweens.add({ targets: l, x: l.x - this.hero.facing * 60, alpha: 0, duration: 170, onComplete: () => this.fx.release(l) });
     }
   }
 
@@ -780,8 +784,8 @@ export class BattleScene extends Phaser.Scene {
   /** Ninja smoke: a few grey puffs that swell and fade. */
   private smokePuff(x: number, y: number, n: number, tint = 0xd9d6e0): void {
     for (let i = 0; i < n; i++) {
-      const p = this.add
-        .image(x + Phaser.Math.Between(-22, 22), y + Phaser.Math.Between(-30, 30), 'smoke')
+      const p = this.fx
+        .acquire(x + Phaser.Math.Between(-22, 22), y + Phaser.Math.Between(-30, 30), 'smoke')
         .setDepth(14)
         .setTint(tint)
         .setScale(0.5)
@@ -793,7 +797,7 @@ export class BattleScene extends Phaser.Scene {
         y: p.y - 20,
         duration: Phaser.Math.Between(320, 520),
         ease: 'Quad.Out',
-        onComplete: () => p.destroy(),
+        onComplete: () => this.fx.release(p),
       });
     }
   }
@@ -801,8 +805,8 @@ export class BattleScene extends Phaser.Scene {
   /** A glint on the blade at the top of the wind-up: "here it comes". */
   private glint(): void {
     const p = this.hero.weaponTip();
-    const s = this.add.image(p.x, p.y, 'spark').setDepth(24).setScale(0).setTint(0xfff6c2);
-    this.tweens.add({ targets: s, scale: 2.2, angle: 90, duration: 90, yoyo: true, ease: 'Quad.Out', onComplete: () => s.destroy() });
+    const s = this.fx.acquire(p.x, p.y, 'spark').setDepth(24).setScale(0).setTint(0xfff6c2);
+    this.tweens.add({ targets: s, scale: 2.2, angle: 90, duration: 90, yoyo: true, ease: 'Quad.Out', onComplete: () => this.fx.release(s) });
   }
 
   /**
@@ -1001,7 +1005,7 @@ export class BattleScene extends Phaser.Scene {
         this.time.delayedCall(60 + i * 70, () => {
           // re-aim per shot from the hero's current x toward the locked target
           const f = aim(this.hero.root.x, f0);
-          const star = this.add.image(this.hero.root.x + 40 * f, y, 'shuriken').setDepth(16).setScale(0.9);
+          const star = this.fx.acquire(this.hero.root.x + 40 * f, y, 'shuriken').setDepth(16).setScale(0.9);
           const hit = new Set<Enemy>();
           this.tweens.add({ targets: star, angle: f * 1440, duration: 520 });
           this.tweens.add({
@@ -1018,7 +1022,7 @@ export class BattleScene extends Phaser.Scene {
                 }
               }
             },
-            onComplete: () => star.destroy(),
+            onComplete: () => this.fx.release(star),
           });
         });
       });

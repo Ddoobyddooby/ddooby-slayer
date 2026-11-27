@@ -1,6 +1,12 @@
 import Phaser from 'phaser';
 import type { JointName, RagSnapshot } from './ragdoll';
 
+const GHOST_RING_SIZE = 16;
+const GHOST_RINGS = new WeakMap<
+  Phaser.Scene,
+  { items: { c: Phaser.GameObjects.Container; inner: Phaser.GameObjects.Graphics }[]; next: number }
+>();
+
 /**
  * Procedural stick figure: a joint rig drawn with lines every frame.
  *
@@ -239,13 +245,28 @@ export class Stickman {
     return this.freezeMs > 0;
   }
 
-  /** Afterimage: a one-colour copy of the current pose that fades out. */
+  /** Afterimage: a one-colour copy of the current pose that fades out (recycled from a fixed ring). */
   ghost(scene: Phaser.Scene, color: number, alpha = 0.45, ms = 200): void {
-    const inner = scene.add.graphics();
+    let ring = GHOST_RINGS.get(scene);
+    if (!ring) GHOST_RINGS.set(scene, (ring = { items: [], next: 0 }));
+    let slot: { c: Phaser.GameObjects.Container; inner: Phaser.GameObjects.Graphics } | undefined = ring.items[ring.next];
+    if (slot && !slot.c.active) slot = undefined; // destroyed with the scene: rebuild
+    if (!slot) {
+      const inner = scene.add.graphics();
+      slot = { c: scene.add.container(0, 0, [inner]), inner };
+      ring.items[ring.next] = slot;
+    }
+    ring.next = (ring.next + 1) % GHOST_RING_SIZE;
+    const { c, inner } = slot;
+    scene.tweens.killTweensOf(c); // oldest ghost may still be fading: cut it short and reuse
+    inner.clear();
     this.draw(inner, color);
-    const c = scene.add.container(this.root.x, this.root.y, [inner]);
-    c.setScale(this.root.scaleX, this.root.scaleY).setDepth(this.root.depth - 1).setAlpha(alpha);
-    scene.tweens.add({ targets: c, alpha: 0, duration: ms, ease: 'Quad.In', onComplete: () => c.destroy() });
+    c.setPosition(this.root.x, this.root.y)
+      .setScale(this.root.scaleX, this.root.scaleY)
+      .setDepth(this.root.depth - 1)
+      .setAlpha(alpha)
+      .setVisible(true);
+    scene.tweens.add({ targets: c, alpha: 0, duration: ms, ease: 'Quad.In', onComplete: () => c.setVisible(false) });
   }
 
   /** Current joint positions in world space + look, for handing the body over to a ragdoll. */
