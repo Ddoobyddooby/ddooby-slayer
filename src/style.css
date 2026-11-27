@@ -211,18 +211,6 @@ button {
 .bar.boss i {
   background: linear-gradient(90deg, #ff4d6d, #ff9e00);
 }
-#hero-hp {
-  position: absolute;
-  left: 17%;
-  width: 18%;
-  bottom: 41%;
-  height: 7px;
-  flex: none;
-  border: 1px solid #000a;
-}
-#hero-hp i {
-  background: linear-gradient(90deg, #2ec4b6, #5fd068);
-}
 #skillbar {
   position: absolute;
   right: 8px;

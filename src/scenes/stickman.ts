@@ -1,4 +1,5 @@
 import Phaser from 'phaser';
+import type { JointName, RagSnapshot } from './ragdoll';
 
 /**
  * Procedural stick figure: a joint rig drawn with lines every frame.
@@ -21,8 +22,8 @@ export interface Pose {
   w: number; // weapon, relative to front forearm
 }
 
-export type WeaponKind = 'sword' | 'club' | 'spear' | 'axe' | 'none';
-export type HeadKind = 'scarf' | 'plain' | 'spiky' | 'horns';
+export type WeaponKind = 'sword' | 'katana' | 'kunai' | 'kanabo' | 'club' | 'spear' | 'axe' | 'none';
+export type HeadKind = 'hood' | 'mask' | 'jingasa' | 'kabuto' | 'scarf' | 'plain' | 'spiky' | 'horns';
 export type Mode = 'idle' | 'run' | 'ko';
 
 export interface StickStyle {
@@ -95,6 +96,39 @@ export const HERO_SWINGS: Pose[][] = [
   ],
 ];
 
+export type HeavyMove = 'jump' | 'thrust' | 'kick' | 'rise';
+
+/**
+ * Heavy finishers that close a light-light-HEAVY combo: [anticipation, strike, follow-through].
+ * Anticipation poses are deliberately exaggerated (coiled, tucked, pulled back).
+ */
+export const HEAVY_MOVES: Record<HeavyMove, Pose[]> = {
+  // leap up with the blade overhead, slam down
+  jump: [
+    pose({ lean: -8, hipY: -4, aF: 205, eF: 20, w: 25, aB: -125, eB: 30, lF: 70, kF: -100, lB: -10, kB: -95 }),
+    pose({ lean: 34, hipY: 12, aF: 70, eF: 0, w: 0, aB: -70, eB: 20, lF: 58, kF: -50, lB: -42, kB: -30 }),
+    pose({ lean: 28, hipY: 14, aF: 28, eF: 0, w: -5, aB: -60, lF: 56, kF: -55, lB: -44, kB: -35 }),
+  ],
+  // pull the blade back to the hip, then a full-body lunge
+  thrust: [
+    pose({ lean: -16, hipY: 8, aF: -45, eF: 135, w: 0, aB: 70, eB: 40, lF: 34, kF: -40, lB: -30, kB: -20 }),
+    pose({ lean: 36, hipY: 8, aF: 92, eF: 0, w: 0, aB: -75, eB: 10, lF: 66, kF: -18, lB: -50, kB: -4 }),
+    pose({ lean: 26, hipY: 6, aF: 85, eF: 15, w: 0, aB: -60, eB: 20, lF: 60, kF: -22, lB: -46, kB: -6 }),
+  ],
+  // chamber the knee, snap a kick
+  kick: [
+    pose({ lean: -12, aF: -60, eF: 60, w: -50, aB: 45, eB: 30, lF: 45, kF: -120, lB: -8, kB: -4 }),
+    pose({ lean: -32, hipY: -2, aF: -85, eF: 40, w: -60, aB: 75, eB: 20, lF: 104, kF: 0, lB: -14, kB: -4 }),
+    pose({ lean: -18, aF: -70, eF: 50, w: -55, aB: 50, lF: 70, kF: -45, lB: -14 }),
+  ],
+  // deep crouch, explosive rising slash that pops the target into the air
+  rise: [
+    pose({ lean: 26, hipY: 14, aF: 5, eF: 0, w: -15, aB: 40, lF: 58, kF: -75, lB: -36, kB: -40 }),
+    pose({ lean: -10, hipY: -8, aF: 185, eF: 5, w: 10, aB: -50, lF: 18, kF: 0, lB: -18, kB: 0 }),
+    pose({ lean: -6, hipY: -4, aF: 205, eF: 5, w: 15, aB: -45, lF: 20, kF: -6, lB: -20 }),
+  ],
+};
+
 interface TrailSample {
   bx: number;
   by: number;
@@ -144,6 +178,8 @@ export class Stickman {
   private trail: TrailSample[] = [];
   private prevPose: Pose | null = null;
   private koSeed = Math.random() * 10;
+  /** Local hitstop: while > 0 the rig holds its pose and trembles. */
+  private freezeMs = 0;
 
   constructor(scene: Phaser.Scene, x: number, y: number, style: StickStyle) {
     this.style = { thickness: 5, glow: 0x9ad1ff, ...style };
@@ -166,6 +202,17 @@ export class Stickman {
     this.style.glow = color;
   }
 
+  get facing(): 1 | -1 {
+    return this.style.facing;
+  }
+
+  /** Turn around. Trail samples are in local space, so drop them to avoid a mirrored smear. */
+  setFacing(f: 1 | -1): void {
+    if (f === this.style.facing) return;
+    this.style.facing = f;
+    this.trail = [];
+  }
+
   /** Play keyframes `[pose, ms]` from the current pose; replaces any running sequence. */
   play(frames: [Pose, number][], opts: { trail?: boolean } = {}): void {
     this.seq = frames.map(([p, dur]) => ({ pose: p, dur: Math.max(1, dur) }));
@@ -180,6 +227,48 @@ export class Stickman {
     this.flashMs = ms;
   }
 
+  /**
+   * Local hitstop: hold the current pose for `ms` and tremble. Only this figure
+   * stops, so hits can freeze on every blow without stuttering the whole scene.
+   */
+  freeze(ms: number): void {
+    this.freezeMs = Math.max(this.freezeMs, ms);
+  }
+
+  get frozen(): boolean {
+    return this.freezeMs > 0;
+  }
+
+  /** Afterimage: a one-colour copy of the current pose that fades out. */
+  ghost(scene: Phaser.Scene, color: number, alpha = 0.45, ms = 200): void {
+    const inner = scene.add.graphics();
+    this.draw(inner, color);
+    const c = scene.add.container(this.root.x, this.root.y, [inner]);
+    c.setScale(this.root.scaleX, this.root.scaleY).setDepth(this.root.depth - 1).setAlpha(alpha);
+    scene.tweens.add({ targets: c, alpha: 0, duration: ms, ease: 'Quad.In', onComplete: () => c.destroy() });
+  }
+
+  /** Current joint positions in world space + look, for handing the body over to a ragdoll. */
+  ragdollSnapshot(): RagSnapshot {
+    const j = this.joints(this.cur);
+    const m = this.g.getWorldTransformMatrix();
+    const names: JointName[] = ['hip', 'sh', 'head', 'elB', 'hdB', 'elF', 'hdF', 'knB', 'ftB', 'knF', 'ftF', 'wTip'];
+    const points = {} as Record<JointName, [number, number]>;
+    for (const n of names) {
+      const [x, y] = j[n] as [number, number];
+      points[n] = [m.getX(x, y), m.getY(x, y)];
+    }
+    const sc = Math.abs(this.root.scaleX);
+    return {
+      points,
+      color: this.tint ?? this.style.color,
+      thickness: this.style.thickness * sc,
+      headR: HEAD_R * sc,
+      weapon: this.style.weapon !== 'none',
+      depth: this.root.depth,
+    };
+  }
+
   /** World position of the weapon tip (for effects). */
   weaponTip(): { x: number; y: number } {
     const j = this.joints(this.cur);
@@ -188,6 +277,14 @@ export class Stickman {
   }
 
   update(dtMs: number): void {
+    if (this.freezeMs > 0) {
+      // hold the pose, tremble in place
+      this.freezeMs -= dtMs;
+      if (this.flashMs > 0) this.flashMs -= dtMs;
+      this.g.x = this.freezeMs > 0 ? (Math.random() - 0.5) * 5 : 0;
+      this.draw();
+      return;
+    }
     this.clock += dtMs;
     if (this.flashMs > 0) this.flashMs -= dtMs;
     this.prevPose = this.cur;
@@ -296,7 +393,13 @@ export class Stickman {
   private weaponLen(): number {
     switch (this.style.weapon) {
       case 'sword':
-        return 50;
+        return 54;
+      case 'katana':
+        return 46;
+      case 'kunai':
+        return 22;
+      case 'kanabo':
+        return 52;
       case 'club':
         return 30;
       case 'spear':
@@ -308,20 +411,20 @@ export class Stickman {
     }
   }
 
-  private draw(): void {
-    const g = this.g;
+  private draw(g: Phaser.GameObjects.Graphics = this.g, solid?: number): void {
     const st = this.style;
     const p = this.cur;
     const j = this.joints(p);
     const th = st.thickness;
-    const flashing = this.flashMs > 0;
-    const col = flashing ? this.flashColor : (this.tint ?? st.color);
+    const flashing = solid !== undefined || this.flashMs > 0;
+    const col = solid ?? (flashing ? this.flashColor : (this.tint ?? st.color));
     const back = flashing ? col : Phaser.Display.Color.ValueToColor(col).darken(18).color;
     g.clear();
     g.y = -HIP_H + p.hipY;
+    if (solid !== undefined) g.setAngle(this.g.angle);
 
     // swing trail (behind the body)
-    if (this.trail.length > 1) {
+    if (solid === undefined && this.trail.length > 1) {
       for (let i = 1; i < this.trail.length; i++) {
         const a = this.trail[i - 1];
         const b = this.trail[i];
@@ -364,26 +467,79 @@ export class Stickman {
     dot(col, th + 1, j.hip);
     g.fillStyle(col, 1);
     g.fillCircle(j.head[0], j.head[1], HEAD_R);
-    this.drawHeadgear(j, col);
+    this.drawHeadgear(g, j, col);
 
     // front leg
     seg(col, th, j.hip, j.knF);
     seg(col, th, j.knF, j.ftF);
 
     // weapon, then the front arm over its grip
-    this.drawWeapon(j, flashing ? col : undefined);
+    this.drawWeapon(g, j, flashing ? col : undefined);
     seg(col, th, j.sh, j.elF);
     seg(col, th, j.elF, j.hdF);
   }
 
-  private drawHeadgear(j: Joints, col: number): void {
-    const g = this.g;
+  private drawHeadgear(g: Phaser.GameObjects.Graphics, j: Joints, col: number): void {
     const f = this.style.facing;
     const [hx, hy] = j.head;
+    const tinted = col !== (this.tint ?? this.style.color); // flashing / ghost: draw everything in one colour
+    const eyeSlit = (c: number) => {
+      g.lineStyle(3.2, tinted ? col : c, 1);
+      g.lineBetween(hx - f * 1, hy - 2, hx + f * HEAD_R * 0.92, hy - 2);
+    };
     switch (this.style.head) {
+      case 'hood': {
+        // ninja hood: peak at the back, pale eye slit, long scarf streaming from the neck
+        g.fillStyle(col, 1);
+        g.fillTriangle(hx - f * HEAD_R * 0.2, hy - HEAD_R, hx - f * HEAD_R * 1.7, hy - HEAD_R * 0.2, hx - f * HEAD_R * 0.6, hy + 2);
+        eyeSlit(0xf1f1f1);
+        const red = tinted ? col : 0xd62828;
+        const run = this.mode === 'run' ? 1 : 0.6;
+        const [nx, ny] = j.sh;
+        const wave = Math.sin(this.clock / 65);
+        const wave2 = Math.sin(this.clock / 65 + 1.3);
+        g.lineStyle(5, red, 1);
+        g.lineBetween(nx - f * 2, ny - 4, nx + f * 6, ny - 4); // wrap
+        g.lineStyle(4, red, 1);
+        const t1x = nx - f * 22 * run;
+        const t1y = ny + wave * 5;
+        g.lineBetween(nx, ny - 3, t1x, t1y);
+        g.lineBetween(t1x, t1y, t1x - f * 18 * run, t1y + 3 + wave2 * 6);
+        g.lineStyle(3, red, 1);
+        g.lineBetween(nx, ny - 1, nx - f * 16 * run, ny + 7 - wave2 * 4);
+        break;
+      }
+      case 'mask': {
+        // enemy ninja: eye slit + short headband knot
+        eyeSlit(0xf1f1f1);
+        g.lineStyle(2.5, tinted ? col : 0x1b1b22, 1);
+        const bx = hx - f * HEAD_R * 0.9;
+        g.lineBetween(bx, hy - 5, bx - f * 9, hy - 9);
+        g.lineBetween(bx, hy - 4, bx - f * 8, hy);
+        break;
+      }
+      case 'jingasa': {
+        // conical straw hat
+        g.fillStyle(tinted ? col : 0xd9b77a, 1);
+        g.fillTriangle(hx - 25, hy - 4, hx + 25, hy - 4, hx, hy - 21);
+        g.lineStyle(1.5, tinted ? col : 0x9c7a3e, 1);
+        g.lineBetween(hx - 25, hy - 4, hx + 25, hy - 4);
+        break;
+      }
+      case 'kabuto': {
+        // samurai helmet: dome, neck guard, golden crescent crest
+        g.fillStyle(tinted ? col : 0x2b2d42, 1);
+        g.fillEllipse(hx, hy - 4, 27, 17);
+        g.fillTriangle(hx - f * 4, hy - 4, hx - f * 18, hy + 6, hx - f * 2, hy + 6);
+        g.lineStyle(2.6, tinted ? col : 0xe0b53a, 1);
+        g.lineBetween(hx, hy - 11, hx - 10, hy - 26);
+        g.lineBetween(hx, hy - 11, hx + 10, hy - 26);
+        eyeSlit(0xffffff);
+        break;
+      }
       case 'scarf': {
         // headband + two tails streaming behind
-        const red = this.flashMs > 0 ? col : 0xe63946;
+        const red = col !== (this.tint ?? this.style.color) ? col : 0xe63946;
         g.lineStyle(4, red, 1);
         g.lineBetween(hx - HEAD_R * 0.95, hy - 3, hx + HEAD_R * 0.95, hy - 3);
         const run = this.mode === 'run' ? 1 : 0.55;
@@ -422,8 +578,7 @@ export class Stickman {
     }
   }
 
-  private drawWeapon(j: Joints, override?: number): void {
-    const g = this.g;
+  private drawWeapon(g: Phaser.GameObjects.Graphics, j: Joints, override?: number): void {
     const st = this.style;
     if (st.weapon === 'none') return;
     const [bx, by] = j.hdF;
@@ -435,16 +590,48 @@ export class Stickman {
     const px = (nx / nl) * f;
     const py = (ny / nl) * f;
     switch (st.weapon) {
-      case 'sword': {
-        g.lineStyle(9, override ?? st.glow, 0.35);
-        g.lineBetween(bx, by, tx, ty);
-        g.lineStyle(4, override ?? 0xf4f8ff, 1);
-        g.lineBetween(bx, by, tx, ty);
-        // cross-guard
-        const gx = bx + (tx - bx) * 0.12;
-        const gy = by + (ty - by) * 0.12;
+      case 'sword':
+      case 'katana': {
+        // katana: wrapped grip, round tsuba, long pale blade (the hero's glows)
+        const gx = bx + (tx - bx) * 0.2;
+        const gy = by + (ty - by) * 0.2;
+        if (st.weapon === 'sword') {
+          g.lineStyle(9, override ?? st.glow, 0.35);
+          g.lineBetween(gx, gy, tx, ty);
+        }
+        g.lineStyle(st.weapon === 'sword' ? 4 : 3, override ?? 0xf4f8ff, 1);
+        g.lineBetween(gx, gy, tx, ty);
         g.lineStyle(4, override ?? 0x2b2d42, 1);
-        g.lineBetween(gx + px * 7, gy + py * 7, gx - px * 7, gy - py * 7);
+        g.lineBetween(bx - (tx - bx) * 0.08, by - (ty - by) * 0.08, gx, gy);
+        g.fillStyle(override ?? 0xc9a227, 1);
+        g.fillCircle(gx, gy, 3.6);
+        break;
+      }
+      case 'kunai': {
+        const ux = (tx - bx) / 22;
+        const uy = (ty - by) / 22;
+        g.lineStyle(3, override ?? 0x2b2d42, 1);
+        g.lineBetween(bx - ux * 6, by - uy * 6, bx + ux * 6, by + uy * 6);
+        g.lineStyle(2, override ?? 0x2b2d42, 1);
+        g.strokeCircle(bx - ux * 9, by - uy * 9, 3);
+        g.fillStyle(override ?? 0xcfd8e3, 1);
+        g.fillTriangle(tx, ty, bx + ux * 6 + px * 5, by + uy * 6 + py * 5, bx + ux * 6 - px * 5, by + uy * 6 - py * 5);
+        break;
+      }
+      case 'kanabo': {
+        // oni's iron club: thick, studded
+        g.lineStyle(4, override ?? 0x3a2a1a, 1);
+        g.lineBetween(bx, by, bx + (tx - bx) * 0.3, by + (ty - by) * 0.3);
+        g.lineStyle(11, override ?? 0x4a4e5a, 1);
+        g.lineBetween(bx + (tx - bx) * 0.3, by + (ty - by) * 0.3, tx, ty);
+        g.fillStyle(override ?? 0xa7adb8, 1);
+        for (let i = 0; i < 4; i++) {
+          const t = 0.42 + i * 0.17;
+          const sx = bx + (tx - bx) * t;
+          const sy = by + (ty - by) * t;
+          g.fillCircle(sx + px * 6, sy + py * 6, 2.4);
+          g.fillCircle(sx - px * 6, sy - py * 6, 2.4);
+        }
         break;
       }
       case 'club':

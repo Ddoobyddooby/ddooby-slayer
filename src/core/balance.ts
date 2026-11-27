@@ -107,10 +107,10 @@ export interface SkillDef {
 }
 
 export const SKILLS: readonly SkillDef[] = [
-  { id: 'slash', name: '참격파', desc: '전방에 강력한 검기를 날린다', unlockStage: 2, cooldown: 6, dmgMul: 4, dmgMulPerLevel: 0.6, hits: 1, costBase: 50, costGrowth: 1.15 },
-  { id: 'whirl', name: '회전베기', desc: '주변 적을 여러 번 벤다', unlockStage: 6, cooldown: 10, dmgMul: 1.6, dmgMulPerLevel: 0.25, hits: 5, costBase: 400, costGrowth: 1.15 },
-  { id: 'thunder', name: '낙뢰', desc: '모든 적에게 번개를 내리꽂는다', unlockStage: 11, cooldown: 14, dmgMul: 8, dmgMulPerLevel: 1.2, hits: 1, costBase: 3000, costGrowth: 1.16 },
-  { id: 'rage', name: '광폭화', desc: '잠시 공격력이 크게 오른다', unlockStage: 15, cooldown: 25, dmgMul: 0, dmgMulPerLevel: 0, hits: 0, buffAtkMul: 1.5, buffDuration: 8, costBase: 8000, costGrowth: 1.17 },
+  { id: 'slash', name: '수리검 난무', desc: '적을 꿰뚫는 수리검 세 발을 던진다', unlockStage: 2, cooldown: 6, dmgMul: 4, dmgMulPerLevel: 0.6, hits: 1, costBase: 50, costGrowth: 1.15 },
+  { id: 'whirl', name: '그림자 난무', desc: '적 사이를 순간이동하며 여러 번 벤다', unlockStage: 6, cooldown: 10, dmgMul: 1.6, dmgMulPerLevel: 0.25, hits: 5, costBase: 400, costGrowth: 1.15 },
+  { id: 'thunder', name: '일섬', desc: '어둠 속 한 줄기 섬광으로 모든 적을 벤다', unlockStage: 11, cooldown: 14, dmgMul: 8, dmgMulPerLevel: 1.2, hits: 1, costBase: 3000, costGrowth: 1.16 },
+  { id: 'rage', name: '살기', desc: '살기를 개방해 잠시 공격력이 크게 오른다', unlockStage: 15, cooldown: 25, dmgMul: 0, dmgMulPerLevel: 0, hits: 0, buffAtkMul: 1.5, buffDuration: 8, costBase: 8000, costGrowth: 1.17 },
 ];
 
 export const RAGE_BUFF_PER_LEVEL = 0.1;

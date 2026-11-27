@@ -51,7 +51,7 @@ let onChallengeBoss: () => void = () => {};
 let enterDungeon: (kind: DungeonKind) => boolean = () => false;
 let inDungeon: () => boolean = () => false;
 
-const SKILL_ICONS: Record<SkillId, string> = { slash: '🌊', whirl: '🌀', thunder: '⚡', rage: '🔥' };
+const SKILL_ICONS: Record<SkillId, string> = { slash: '✴️', whirl: '👥', thunder: '🌙', rage: '🩸' };
 const STAT_ICONS: Record<StatId, string> = {
   atk: '⚔️',
   hp: '❤️',
@@ -117,7 +117,6 @@ function queueRender(): void {
 
 function tick(): void {
   const b = store.battle;
-  $('#hero-hp i').style.width = `${(b.heroHpRatio * 100).toFixed(1)}%`;
   const bossBox = $('#boss-box');
   const d = b.dungeon;
   bossBox.classList.toggle('active', b.bossActive || !!d);
@@ -165,7 +164,6 @@ function render(): void {
     if (b.dataset.tab === 'quests') b.classList.toggle('dot', claimable);
   });
   const panel = $('#panel');
-  const scroll = panel.scrollTop;
   const renderers: Record<Tab, () => string> = {
     stats: renderStats,
     skills: renderSkills,
@@ -173,8 +171,33 @@ function render(): void {
     quests: renderQuests,
     dungeon: renderDungeon,
   };
-  panel.innerHTML = renderers[tab]();
-  panel.scrollTop = scroll;
+  patchPanel(panel, renderers[tab]());
+}
+
+let lastPanelHtml = '';
+
+/**
+ * Replace only the rows that changed. Rebuilding the whole panel with innerHTML
+ * cost ~10-17ms per render on a phone (layout of every row) and ran on most
+ * kills, which dropped a game frame each time. Untouched rows also keep their
+ * DOM node, so a held button stays the same element.
+ */
+function patchPanel(panel: HTMLElement, html: string): void {
+  if (html === lastPanelHtml) return;
+  lastPanelHtml = html;
+  const tpl = document.createElement('template');
+  tpl.innerHTML = html;
+  const next = Array.from(tpl.content.children);
+  const cur = Array.from(panel.children);
+  if (next.length !== cur.length) {
+    const scroll = panel.scrollTop;
+    panel.replaceChildren(...next);
+    panel.scrollTop = scroll;
+    return;
+  }
+  next.forEach((n, i) => {
+    if (!cur[i].isEqualNode(n)) cur[i].replaceWith(n);
+  });
 }
 
 function statValueText(id: StatId): string {

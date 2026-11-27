@@ -15,13 +15,14 @@ import {
 } from '../core/dungeon';
 import { rollDaily } from '../core/quests';
 import { store } from '../game/store';
-import { DUNGEON_PALETTES, paletteFor } from './BootScene';
-import { HERO_SWINGS, POSES, Stickman, type HeadKind, type WeaponKind } from './stickman';
+import { DUNGEON_THEMES, themeFor, type Ambient, type Theme } from './BootScene';
+import { HEAVY_MOVES, HERO_SWINGS, POSES, Stickman, type HeadKind, type HeavyMove, type WeaponKind } from './stickman';
+import { Ragdoll } from './ragdoll';
 
 export const VIEW_W = 720;
 export const VIEW_H = 600;
 const GROUND_Y = 500;
-const HERO_X = 170;
+const HERO_X = VIEW_W / 2; // centre: enemies come from both sides
 const HERO_SCALE = 1.55;
 const BOSS_SCALE = 2.4;
 const ENGAGE_GAP = 104;
@@ -30,14 +31,45 @@ const RUN_SPEED = 280; // px/s world scroll while no enemy is engaged
 const MOB_ATTACK_INTERVAL = 1.4;
 const BOSS_ATTACK_INTERVAL = 1.8;
 const HERO_COLOR = 0x16161d;
-const HERO_GLOW = 0x8fd3ff;
-const RAGE_COLOR = 0x8a0014;
+const HERO_GLOW = 0xeaf6ff; // pale katana trail
+const RAGE_COLOR = 0x5c0012; // killing intent: blood-dark body
 const RAGE_GLOW = 0xff5a5a;
 const COMBO_RESET_SEC = 1.6;
+/** Skill colours: one source for casting and for the damage-text prewarm pool. */
+const SKILL_COL = {
+  slash: { css: '#cfe3ff', hex: 0xcfe3ff },
+  whirl: { css: '#d0a8ff', hex: 0xb388ff },
+  thunder: { css: '#ffffff', hex: 0xffffff },
+} as const;
+/** After a hitstop, ignore small new ones for this long so freezes never chain into stutter. */
+const HITSTOP_COOLDOWN_MS = 220;
+/** Minimum spacing between auto-cast skills, so they don't all fire on the first frame of a fight. */
+const SKILL_GAP_SEC = 0.6;
+/** At most this many enemies per side. */
+const MAX_PER_SIDE = 4;
+/** Hero dashes out to strike anything this far beyond the normal engage line. */
+const DASH_REACH = 170;
+/** Distance the hero stops in front of a target when dashing in. */
+const STRIKE_DIST = 66;
+/** Battle camera is zoomed in a little so the fighters read bigger on a phone. */
+const BASE_ZOOM = 1.12;
+const CAM_CENTER_Y = 320;
+const HERO_GHOST = 0x2b2140; // shadow-clone afterimages
+/** Natural spacing of strikes inside one combo before attack-speed compression (ms). */
+const LIGHT_GAP = 150;
+const HEAVY_GAP = 300;
+const HEAVY_ORDER: HeavyMove[] = ['jump', 'thrust', 'rise', 'kick'];
 
 const FONT = 'Jua, "Arial Rounded MT Bold", sans-serif';
 
-type DmgKind = 'normal' | 'crit' | 'skill' | 'hurt' | 'gold';
+type DmgKind = 'normal' | 'heavy' | 'crit' | 'skill' | 'hurt' | 'gold';
+
+/** How a hit moves its victim: shove distance, pop into the air, and launch strength if it kills. */
+interface HitFx {
+  push?: number;
+  lift?: boolean;
+  launch?: { vx: number; vy: number };
+}
 
 /** What the HUD shows when a dungeon run ends. */
 export type DungeonResult =
@@ -63,8 +95,17 @@ interface Enemy {
   dead: boolean;
   attackTimer: number;
   slot: number;
+  /** +1 = came from the right (faces left), -1 = came from the left. */
+  side: 1 | -1;
+  /** Launch velocity multiplier set by the blow that kills it (kick = flat & far, uppercut = high). */
+  launch?: { vx: number; vy: number };
   scale: number;
   color: number;
+}
+
+interface DmgText {
+  c: Phaser.GameObjects.Container;
+  txt: Phaser.GameObjects.Text;
 }
 
 export class BattleScene extends Phaser.Scene {
@@ -93,31 +134,52 @@ export class BattleScene extends Phaser.Scene {
   private skillCd: Record<SkillId, number> = { slash: 1, whirl: 2, thunder: 3, rage: 4 };
   private rageLeft = 0;
   private paletteKey = '';
-  private palette: readonly number[] = paletteFor(1);
+  private theme: Theme = themeFor(1);
+  private orb!: Phaser.GameObjects.Image;
+  private mid!: Phaser.GameObjects.TileSprite;
+  private near!: Phaser.GameObjects.TileSprite;
+  private ambient = new Map<Ambient, Phaser.GameObjects.Particles.ParticleEmitter>();
   private dungeon: DungeonRun | null = null;
   private swingIdx = 0;
   private combo = 0;
   private comboTimer = 0;
   private rng = Math.random;
+  private hitstopReadyAt = 0;
+  private ragdolls: Ragdoll[] = [];
+  private castingUntil = 0;
+  private dark!: Phaser.GameObjects.Rectangle;
+  private heavyIdx = 0;
+  private dust!: Phaser.GameObjects.Particles.ParticleEmitter;
+  private attackSeq = 0;
+  private zoomTween: Phaser.Tweens.Tween | null = null;
+  private heroBar!: Phaser.GameObjects.Graphics;
+  private skillGap = 0;
+  /** Damage-number pools keyed by style, so a burst reuses Text objects instead of allocating canvases. */
+  private dmgPool = new Map<string, DmgText[]>();
 
   constructor() {
     super('battle');
   }
 
   create(): void {
+    // backdrop, back to front: sky → sun/moon → two mountain ridges → mid silhouettes → near trees → ground
     this.sky = this.add.graphics();
-    this.hills2 = this.add.tileSprite(0, GROUND_Y - 230, VIEW_W, 200, 'hills').setOrigin(0, 0);
-    this.hills = this.add.tileSprite(0, GROUND_Y - 170, VIEW_W, 200, 'hills').setOrigin(0, 0);
+    this.orb = this.add.image(0, 0, 'orb');
+    this.hills2 = this.add.tileSprite(0, GROUND_Y - 260, VIEW_W, 200, 'hills').setOrigin(0, 0);
+    this.hills = this.add.tileSprite(0, GROUND_Y - 190, VIEW_W, 200, 'hills').setOrigin(0, 0);
+    this.mid = this.add.tileSprite(0, 0, VIEW_W, 10, 'mid-town').setOrigin(0, 0);
+    this.near = this.add.tileSprite(0, 0, VIEW_W, 10, 'near-pine').setOrigin(0, 0);
     this.ground = this.add.tileSprite(0, GROUND_Y, VIEW_W, VIEW_H - GROUND_Y, 'ground').setOrigin(0, 0);
     this.groundLine = this.add.graphics();
+    this.makeAmbient();
     this.applyPalette();
 
-    this.rageAura = this.add.ellipse(HERO_X, GROUND_Y - 80, 160, 220, 0xff3b3b, 0).setDepth(11);
+    this.rageAura = this.add.ellipse(HERO_X, GROUND_Y - 80, 160, 220, 0xb3001b, 0).setDepth(11);
     this.hero = new Stickman(this, HERO_X, GROUND_Y, {
       color: HERO_COLOR,
       facing: 1,
       weapon: 'sword',
-      head: 'scarf',
+      head: 'hood',
       thickness: 5,
       glow: HERO_GLOW,
     });
@@ -132,6 +194,17 @@ export class BattleScene extends Phaser.Scene {
       tint: [0xffffff, 0xfff3b0, 0xffd166],
       emitting: false,
     });
+    this.dust = this.add.particles(0, 0, 'spark', {
+      speed: { min: 60, max: 220 },
+      angle: { min: 190, max: 350 },
+      scale: { start: 1.1, end: 0 },
+      alpha: { start: 0.7, end: 0 },
+      lifespan: { min: 260, max: 480 },
+      gravityY: 300,
+      tint: 0xe8e0d0,
+      emitting: false,
+    });
+    this.dust.setDepth(18);
     this.coins = this.add.particles(0, 0, 'coin', {
       speed: { min: 160, max: 320 },
       angle: { min: -130, max: -50 },
@@ -149,29 +222,64 @@ export class BattleScene extends Phaser.Scene {
     const comboLabel = this.add
       .text(0, 38, 'COMBO', { fontFamily: FONT, fontSize: '24px', color: '#ffd23f', stroke: '#16161d', strokeThickness: 6 })
       .setOrigin(1, 0.5);
-    this.comboBox = this.add.container(VIEW_W - 22, 120, [this.comboNum, comboLabel]).setDepth(40).setAlpha(0);
+    this.comboBox = this.add.container(VIEW_W - 60, 120, [this.comboNum, comboLabel]).setDepth(40).setAlpha(0);
 
+    this.prewarmDmgText();
+    this.cameras.main.setZoom(BASE_ZOOM).centerOn(VIEW_W / 2, CAM_CENTER_Y);
+    this.heroBar = this.add.graphics().setDepth(13);
+    this.dark = this.add.rectangle(VIEW_W / 2, VIEW_H / 2, VIEW_W * 1.4, VIEW_H * 1.4, 0x05040a, 0).setDepth(21);
     this.heroHp = store.stats().maxHp;
-    this.scale.on('resize', () => this.cameras.main.setSize(VIEW_W, VIEW_H));
+    this.scale.on('resize', () => this.cameras.main.setSize(VIEW_W, VIEW_H).centerOn(VIEW_W / 2, CAM_CENTER_Y));
   }
 
   // ---------- visuals ----------
+
+  /** One emitter per weather kind; applyPalette() runs only the current theme's. */
+  private makeAmbient(): void {
+    const across = { min: 0, max: VIEW_W + 120 };
+    const cfgs: Record<Ambient, Phaser.Types.GameObjects.Particles.ParticleEmitterConfig & { texture: string }> = {
+      leaf: { texture: 'leaf', x: across, y: -10, speedX: { min: -90, max: -30 }, speedY: { min: 40, max: 90 }, rotate: { min: 0, max: 360 }, scale: { min: 0.7, max: 1.3 }, lifespan: 7000, frequency: 260, alpha: 0.85 },
+      petal: { texture: 'petal', x: across, y: -10, speedX: { min: -80, max: -20 }, speedY: { min: 30, max: 70 }, rotate: { min: 0, max: 360 }, scale: { min: 0.6, max: 1.2 }, lifespan: 8000, frequency: 140, alpha: 0.9 },
+      ember: { texture: 'glow', x: across, y: GROUND_Y + 10, speedX: { min: -40, max: 10 }, speedY: { min: -70, max: -30 }, scale: { start: 0.8, end: 0.1 }, lifespan: 4500, frequency: 180, alpha: { start: 0.9, end: 0 }, blendMode: 'ADD' },
+      firefly: { texture: 'glow', x: across, y: { min: 120, max: GROUND_Y - 20 }, speed: { min: 8, max: 30 }, scale: { min: 0.5, max: 1 }, lifespan: 3000, frequency: 220, alpha: { start: 0, end: 1, ease: 'Sine.InOut' }, blendMode: 'ADD' },
+      snow: { texture: 'dot', x: across, y: -10, speedX: { min: -40, max: 0 }, speedY: { min: 40, max: 90 }, scale: { min: 0.6, max: 1.4 }, lifespan: 9000, frequency: 70, alpha: 0.9 },
+    };
+    for (const [kind, { texture, ...cfg }] of Object.entries(cfgs) as [Ambient, (typeof cfgs)[Ambient]][]) {
+      const em = this.add.particles(0, 0, texture, { ...cfg, emitting: false });
+      em.setDepth(kind === 'firefly' || kind === 'ember' ? 9 : 26);
+      this.ambient.set(kind, em);
+    }
+  }
 
   private applyPalette(): void {
     const chapter = stageInfo(store.state.stage).chapter;
     const key = this.dungeon ? `d-${this.dungeon.kind}` : `c-${chapter}`;
     if (key === this.paletteKey) return;
     this.paletteKey = key;
-    this.palette = this.dungeon ? DUNGEON_PALETTES[this.dungeon.kind] : paletteFor(chapter);
-    const [top, bottom, hill, ground] = this.palette;
+    const th = (this.theme = this.dungeon ? DUNGEON_THEMES[this.dungeon.kind] : themeFor(chapter));
+    const [top, bottom] = th.sky;
+    const lighten = (c: number, n: number) => Phaser.Display.Color.ValueToColor(c).lighten(n).color;
     this.sky.clear();
     this.sky.fillGradientStyle(top, top, bottom, bottom, 1);
     this.sky.fillRect(0, 0, VIEW_W, GROUND_Y);
-    this.hills.setTint(hill);
-    this.hills2.setTint(Phaser.Display.Color.ValueToColor(hill).lighten(14).color);
-    this.ground.setTint(ground);
+    this.orb.setPosition(th.orb.x, th.orb.y).setScale(th.orb.r / 60).setTint(th.orb.color);
+    this.hills.setTint(th.far);
+    this.hills2.setTint(lighten(th.far, 12));
+    // mid layer: a lighter, smaller copy when it reuses the near bamboo
+    const midScale = th.mid.key === 'near-bamboo' ? 0.7 : 1;
+    const midH = this.textures.getFrame(th.mid.key).height * midScale;
+    this.mid.setTexture(th.mid.key).setTileScale(midScale).setSize(VIEW_W, midH).setY(GROUND_Y - midH + 4).setTint(th.mid.color);
+    const nearH = this.textures.getFrame(th.near.key).height;
+    this.near.setTexture(th.near.key).setSize(VIEW_W, nearH).setY(GROUND_Y - nearH).setTint(th.near.color).setAlpha(0.92);
+    this.ground.setTint(th.ground);
+    for (const [kind, em] of this.ambient) {
+      if (kind === th.ambient.kind) {
+        em.setParticleTint(th.ambient.tint[0]);
+        em.start();
+      } else em.stop();
+    }
     this.groundLine.clear();
-    this.groundLine.fillStyle(Phaser.Display.Color.ValueToColor(ground).darken(30).color, 1);
+    this.groundLine.fillStyle(Phaser.Display.Color.ValueToColor(th.ground).darken(30).color, 1);
     this.groundLine.fillRect(0, GROUND_Y - 2, VIEW_W, 4);
   }
 
@@ -180,43 +288,74 @@ export class BattleScene extends Phaser.Scene {
    * Numbers deliberately pile up on top of each other — a burst of overlapping
    * hits reads as more impact than a tidy column.
    */
-  private damageText(x: number, y: number, text: string, kind: DmgKind, color?: string): void {
-    const st = {
+  private dmgStyle(kind: DmgKind, color?: string) {
+    return {
       normal: { size: 38, fill: '#ffffff', stroke: '#16161d', sw: 8, pop: 2.1 },
       crit: { size: 60, fill: '#ffd23f', stroke: '#a3001b', sw: 10, pop: 3 },
       skill: { size: 42, fill: color ?? '#90e0ef', stroke: '#16161d', sw: 9, pop: 2.4 },
+      heavy: { size: 48, fill: '#ffffff', stroke: '#e85d04', sw: 9, pop: 2.6 },
       hurt: { size: 30, fill: '#ff4d4d', stroke: '#ffffff', sw: 6, pop: 1.6 },
       gold: { size: 30, fill: '#ffd23f', stroke: '#5a3d00', sw: 7, pop: 1.8 },
     }[kind];
-    y += Phaser.Math.Between(-10, 10);
+  }
 
+  private makeDmgText(kind: DmgKind, color?: string): DmgText {
+    const st = this.dmgStyle(kind, color);
     const txt = this.add
-      .text(0, 0, text, {
-        fontFamily: FONT,
-        fontSize: `${st.size}px`,
-        color: st.fill,
-        stroke: st.stroke,
-        strokeThickness: st.sw,
-      })
+      .text(0, 0, '0', { fontFamily: FONT, fontSize: `${st.size}px`, color: st.fill, stroke: st.stroke, strokeThickness: st.sw })
       .setOrigin(0.5);
     const parts: Phaser.GameObjects.GameObject[] = [txt];
     if (kind === 'crit') {
       parts.unshift(
         this.add
-          .text(0, -42, 'CRITICAL', {
-            fontFamily: FONT,
-            fontSize: '22px',
-            color: '#ff3b3b',
-            stroke: '#ffffff',
-            strokeThickness: 6,
-          })
+          .text(0, -42, 'CRITICAL', { fontFamily: FONT, fontSize: '22px', color: '#ff3b3b', stroke: '#ffffff', strokeThickness: 6 })
           .setOrigin(0.5),
       );
     }
+    return { c: this.add.container(0, 0, parts).setVisible(false), txt };
+  }
+
+  /** Build the common damage-number objects up front so the first fight doesn't pay for them. */
+  private prewarmDmgText(): void {
+    const sets: [DmgKind, string | undefined, number][] = [
+      ['normal', undefined, 8],
+      ['crit', undefined, 6],
+      ['skill', SKILL_COL.slash.css, 6],
+      ['skill', SKILL_COL.whirl.css, 10],
+      ['skill', SKILL_COL.thunder.css, 6],
+      ['heavy', undefined, 6],
+      ['hurt', undefined, 3],
+      ['gold', undefined, 6],
+    ];
+    for (const [kind, color, n] of sets) {
+      const key = `${kind}|${this.dmgStyle(kind, color).fill}`;
+      const pool = this.dmgPool.get(key) ?? [];
+      for (let i = 0; i < n; i++) pool.push(this.makeDmgText(kind, color));
+      this.dmgPool.set(key, pool);
+    }
+  }
+
+  private damageText(x: number, y: number, text: string, kind: DmgKind, color?: string): void {
+    const st = this.dmgStyle(kind, color);
+    y += Phaser.Math.Between(-10, 10);
+
+    // one pool per visual style: reusing a Text only re-renders its string, never re-styles it
+    const key = `${kind}|${st.fill}`;
+    let pool = this.dmgPool.get(key);
+    if (!pool) this.dmgPool.set(key, (pool = []));
+    const item = pool.pop() ?? this.makeDmgText(kind, color);
+    if (item.txt.text !== text) item.txt.setText(text);
+    const { c, txt } = item;
+    const done = item;
+    this.tweens.killTweensOf([c, txt]);
+    txt.x = 0;
     const jitter = kind === 'skill' ? 22 : 16;
-    const c = this.add.container(x + Phaser.Math.Between(-jitter, jitter), y, parts).setDepth(kind === 'crit' ? 32 : 30);
-    c.setScale(st.pop);
-    if (kind === 'crit') c.setAngle(Phaser.Math.Between(-12, 12));
+    c.setPosition(x + Phaser.Math.Between(-jitter, jitter), y)
+      .setDepth(kind === 'crit' ? 32 : 30)
+      .setAlpha(1)
+      .setVisible(true)
+      .setScale(st.pop)
+      .setAngle(kind === 'crit' ? Phaser.Math.Between(-12, 12) : 0);
     this.tweens.add({ targets: c, scale: 1, angle: 0, duration: 140, ease: 'Back.Out' });
     if (kind === 'crit') {
       this.tweens.add({ targets: txt, x: { from: -5, to: 5 }, duration: 35, yoyo: true, repeat: 3, delay: 140 });
@@ -234,7 +373,10 @@ export class BattleScene extends Phaser.Scene {
       alpha: 0,
       delay: kind === 'crit' ? 560 : 440,
       duration: 240,
-      onComplete: () => c.destroy(),
+      onComplete: () => {
+        c.setVisible(false);
+        pool!.push(done);
+      },
     });
   }
 
@@ -288,11 +430,11 @@ export class BattleScene extends Phaser.Scene {
     for (let i = 0; i < 3; i++) {
       const y = GROUND_Y - 40 - this.rng() * 110;
       const l = this.add
-        .image(HERO_X - 20 - i * 16, y, 'streak')
+        .image(this.hero.root.x - this.hero.facing * (20 + i * 16), y, 'streak')
         .setDepth(11)
         .setScale(2.2, 0.5)
         .setAlpha(0.8);
-      this.tweens.add({ targets: l, x: l.x - 60, alpha: 0, duration: 170, onComplete: () => l.destroy() });
+      this.tweens.add({ targets: l, x: l.x - this.hero.facing * 60, alpha: 0, duration: 170, onComplete: () => l.destroy() });
     }
   }
 
@@ -325,11 +467,45 @@ export class BattleScene extends Phaser.Scene {
     this.tweens.add({ targets: t, alpha: 0, y: t.y - 30, delay: 900, duration: 350, onComplete: () => t.destroy() });
   }
 
-  private hitstop(ms: number): void {
+  /** Quick zoom-in that springs back: a little "thump" on every hit. */
+  private punch(amount: number): void {
+    const cam = this.cameras.main;
+    this.zoomTween?.stop();
+    cam.setZoom(BASE_ZOOM * (1 + amount));
+    this.zoomTween = this.tweens.add({ targets: cam, zoom: BASE_ZOOM, duration: 140, ease: 'Quad.Out' });
+  }
+
+  private drawHeroBar(ratio: number): void {
+    const g = this.heroBar;
+    g.clear();
+    if (this.heroDead) return;
+    const w = 64;
+    const x = this.hero.root.x - w / 2;
+    const y = GROUND_Y - 186;
+    g.fillStyle(0x16161d, 0.8).fillRoundedRect(x - 2, y - 2, w + 4, 11, 4);
+    g.fillStyle(ratio > 0.3 ? 0x2ec4b6 : 0xff4d6d, 1).fillRoundedRect(x, y, w * ratio, 7, 3);
+  }
+
+  /**
+   * Freeze-frame for impact. Small ones are rate-limited: back-to-back freezes
+   * read as lag, not impact. `force` (boss kill) always applies.
+   */
+  private hitstop(ms: number, force = false): void {
+    const now = this.game.loop.time;
+    if (!force && now < this.hitstopReadyAt) return;
     this.hitstopMs = Math.max(this.hitstopMs, ms);
+    this.hitstopReadyAt = now + ms + HITSTOP_COOLDOWN_MS;
   }
 
   // ---------- enemies ----------
+
+  /** Spawn a wave split between both sides (right gets the extra one). */
+  private spawnWave(n: number): void {
+    const left = Math.min(MAX_PER_SIDE, Math.floor(n / 2) + (this.rng() < 0.3 && n > 2 ? -1 : 0));
+    const right = Math.min(MAX_PER_SIDE, n - left);
+    for (let i = 0; i < right; i++) this.spawnEnemy(false, i, 1);
+    for (let i = 0; i < left; i++) this.spawnEnemy(false, i, -1);
+  }
 
   /** HP/ATK for a new enemy: dungeon numbers while in a run, stage numbers otherwise. */
   private enemyNumbers(boss: boolean): { hp: Big; atk: Big } {
@@ -346,17 +522,22 @@ export class BattleScene extends Phaser.Scene {
     return boss ? { hp: info.bossHp, atk: info.bossAtk } : { hp: info.mobHp, atk: info.mobAtk };
   }
 
-  private spawnEnemy(boss: boolean, slot: number): void {
+  private spawnEnemy(boss: boolean, slot: number, side: 1 | -1 = 1): void {
     const nums = this.enemyNumbers(boss);
-    const base = this.palette[4];
+    const base = this.theme.mob;
     const color = boss ? Phaser.Display.Color.ValueToColor(base).darken(20).color : base;
-    const weapons: WeaponKind[] = ['club', 'spear', 'none', 'club'];
-    const heads: HeadKind[] = ['plain', 'spiky', 'plain'];
-    const stick = new Stickman(this, VIEW_W + 60 + slot * MOB_SPACING, GROUND_Y, {
+    // enemy clan: straw-hat spearmen, masked ninja with kunai, helmeted samurai; the boss is a club-wielding oni
+    const kinds: [HeadKind, WeaponKind][] =
+      this.dungeon?.kind === 'gold'
+        ? [['mask', 'kunai'], ['mask', 'kunai'], ['jingasa', 'katana']] // vault thieves
+        : [['jingasa', 'spear'], ['mask', 'kunai'], ['kabuto', 'katana'], ['jingasa', 'spear'], ['mask', 'katana']];
+    const [head, weapon] = kinds[Math.floor(this.rng() * kinds.length)];
+    const startX = side > 0 ? VIEW_W + 60 + slot * MOB_SPACING : -60 - slot * MOB_SPACING;
+    const stick = new Stickman(this, startX, GROUND_Y, {
       color,
-      facing: -1,
-      weapon: boss ? 'axe' : weapons[Math.floor(this.rng() * weapons.length)],
-      head: boss ? 'horns' : heads[Math.floor(this.rng() * heads.length)],
+      facing: side > 0 ? -1 : 1,
+      weapon: boss ? 'kanabo' : weapon,
+      head: boss ? 'horns' : head,
       thickness: boss ? 6 : 5,
       glow: 0xffffff,
     });
@@ -376,6 +557,7 @@ export class BattleScene extends Phaser.Scene {
       dead: false,
       attackTimer: (boss ? BOSS_ATTACK_INTERVAL : MOB_ATTACK_INTERVAL) * (0.6 + this.rng() * 0.6),
       slot,
+      side,
       scale,
       color,
     };
@@ -402,31 +584,49 @@ export class BattleScene extends Phaser.Scene {
     return this.enemies.filter((e) => !e.dead);
   }
 
+  /** Nearest living enemy; ties go to the side the hero already faces. */
   private frontEnemy(): Enemy | undefined {
     let best: Enemy | undefined;
-    for (const e of this.enemies) if (!e.dead && (!best || e.root.x < best.root.x)) best = e;
+    let bestD = Infinity;
+    for (const e of this.enemies) {
+      if (e.dead) continue;
+      const d = Math.abs(e.root.x - HERO_X) - (e.side === this.hero.facing ? 0.5 : 0);
+      if (d < bestD) {
+        best = e;
+        bestD = d;
+      }
+    }
     return best;
   }
 
   private stopX(e: Enemy): number {
-    return HERO_X + ENGAGE_GAP + e.slot * MOB_SPACING + (e.boss ? 60 : 0);
+    return HERO_X + e.side * (ENGAGE_GAP + e.slot * MOB_SPACING + (e.boss ? 60 : 0));
   }
 
   private engaged(e: Enemy): boolean {
-    return e.root.x <= this.stopX(e) + 1;
+    return e.side > 0 ? e.root.x <= this.stopX(e) + 1 : e.root.x >= this.stopX(e) - 1;
+  }
+
+  /** Close enough for the hero to dash out and hit (wider than where enemies stop). */
+  private inReach(e: Enemy): boolean {
+    return Math.abs(e.root.x - HERO_X) <= ENGAGE_GAP + DASH_REACH + (e.boss ? 60 : 0);
   }
 
   private chest(e: Enemy): { x: number; y: number } {
-    return { x: e.root.x - 6 * e.scale, y: e.root.y - 68 * e.scale };
+    return { x: e.root.x - e.side * 6 * e.scale, y: e.root.y - 68 * e.scale };
   }
 
-  private damageEnemy(e: Enemy, dmg: Big, kind: DmgKind, color?: { css: string; hex: number }): void {
+  private damageEnemy(e: Enemy, dmg: Big, kind: DmgKind, color?: { css: string; hex: number }, fx: HitFx = {}): void {
     if (e.dead) return;
     e.hp = e.hp.sub(dmg);
+    e.launch = fx.launch;
     const big = kind !== 'normal';
     const c = this.chest(e);
     this.damageText(e.root.x, e.root.y - 128 * e.scale - 10, dmg.format(), kind, color?.css);
-    e.stick.flash(0xffffff, 60);
+    // local hitstop: the victim freezes and trembles, then reels — nobody else stops
+    const hold = kind === 'crit' ? 95 : kind === 'heavy' ? 85 : kind === 'skill' ? 60 : 50;
+    e.stick.flash(0xffffff, hold);
+    e.stick.freeze(hold);
     if (!e.boss || kind === 'crit') {
       e.stick.play([
         [POSES.hurt, 40],
@@ -436,9 +636,13 @@ export class BattleScene extends Phaser.Scene {
     this.impactBurst(c.x, c.y, big, color?.hex ?? (kind === 'crit' ? 0xffd23f : 0xffffff));
     this.sparks.explode(big ? 14 : 6, c.x, c.y);
     this.bumpCombo();
-    // knockback (bosses barely move)
-    const push = e.boss ? 6 : kind === 'crit' ? 38 : 20;
-    this.tweens.add({ targets: e.root, x: e.root.x + push, duration: 70, yoyo: true, ease: 'Quad.Out' });
+    // knockback after the freeze (bosses barely move)
+    const push = e.side * (e.boss ? 6 : (fx.push ?? (kind === 'crit' ? 38 : 20)));
+    this.tweens.add({ targets: e.root, x: e.root.x + push, delay: hold, duration: 70, yoyo: true, ease: 'Quad.Out' });
+    if (fx.lift && !e.boss) {
+      // popped into the air, drops back down
+      this.tweens.add({ targets: e.root, y: GROUND_Y - 70, delay: hold, duration: 180, yoyo: true, ease: 'Quad.Out' });
+    }
     if (e.hp.cmp(Big.ZERO) <= 0) this.killEnemy(e);
     else this.drawHpBar(e);
   }
@@ -451,16 +655,9 @@ export class BattleScene extends Phaser.Scene {
     e.stick.flash(0xffffff, 90);
     const c = this.chest(e);
     this.impactBurst(c.x, c.y, true, e.color);
-    // ragdoll launch: tumble up and away
-    this.tweens.add({
-      targets: e.root,
-      x: e.root.x + Phaser.Math.Between(200, 340),
-      y: e.root.y - Phaser.Math.Between(140, 260),
-      angle: Phaser.Math.Between(300, 620),
-      duration: 640,
-      ease: 'Quad.Out',
-    });
-    this.tweens.add({ targets: e.root, alpha: 0, delay: 380, duration: 260, onComplete: () => e.stick.destroy() });
+    this.tweens.killTweensOf(e.root);
+    const hold = e.stick.frozen ? 80 : 0; // let the killing blow land before it flies
+    this.time.delayedCall(hold, () => this.toRagdoll(e));
     const run = this.dungeon;
     this.coins.explode(run?.kind === 'gold' ? 12 : e.boss ? 26 : 4, e.root.x, e.root.y - 40);
     if (run) {
@@ -483,13 +680,33 @@ export class BattleScene extends Phaser.Scene {
     store.changed();
   }
 
+  /** Swap the dead enemy's rig for a physics ragdoll and throw it. */
+  private toRagdoll(e: Enemy): void {
+    if (!e.root.active) return;
+    const snap = e.stick.ragdollSnapshot();
+    e.stick.destroy();
+    const m = e.launch ?? { vx: 1, vy: 1 };
+    const weight = e.boss ? 0.7 : 1;
+    const vx = e.side * Phaser.Math.Between(260, 420) * m.vx * weight;
+    const vy = -Phaser.Math.Between(560, 780) * m.vy * weight;
+    const spin = e.side * Phaser.Math.FloatBetween(5, 11);
+    const cam = this.cameras.main.worldView;
+    const doll = new Ragdoll(this, snap, vx, vy, spin, GROUND_Y, [cam.x + 8, cam.right - 8], (x, y, speed) => {
+      this.dust.explode(Math.min(14, 4 + Math.round(speed / 150)), x, y);
+      if (e.boss || speed > 900) this.cameras.main.shake(90, e.boss ? 0.01 : 0.004);
+    });
+    this.ragdolls.push(doll);
+    if (this.ragdolls.length > 14) this.ragdolls.shift()!.destroy();
+  }
+
   /** Slow-mo + zoom punch + stamp for a boss going down. */
   private finisher(text: string, color: string): void {
-    this.hitstop(260);
+    this.hitstop(260, true);
     const cam = this.cameras.main;
     cam.shake(420, 0.016);
     cam.flash(200, 255, 245, 210);
-    this.tweens.add({ targets: cam, zoom: 1.12, duration: 120, yoyo: true, hold: 220, ease: 'Quad.Out' });
+    this.zoomTween?.stop();
+    this.zoomTween = this.tweens.add({ targets: cam, zoom: BASE_ZOOM * 1.14, duration: 120, yoyo: true, hold: 220, ease: 'Quad.Out' });
     this.stamp(text, color);
   }
 
@@ -505,41 +722,191 @@ export class BattleScene extends Phaser.Scene {
 
   // ---------- hero ----------
 
-  private heroAttack(target: Enemy): void {
+  /** First hit goes to `first`; extra hits (multi-shot) hop to other enemies in reach. */
+  private pickTargets(first: Enemy, n: number): Enemy[] {
+    const others = this.aliveEnemies()
+      .filter((e) => e !== first && this.inReach(e))
+      .sort((a, b) => Math.abs(a.root.x - first.root.x) - Math.abs(b.root.x - first.root.x));
+    const out = [first];
+    for (let i = 1; i < n; i++) out.push(others.length ? others[(i - 1) % others.length] : first);
+    return out;
+  }
+
+  /**
+   * One "attack" (one roll of the dice, one attack-speed tick) is shown as a short
+   * combo: light, light, HEAVY. The roll's damage is split across the strikes, so
+   * DPS is unchanged but the hero is almost never standing still.
+   */
+  private heroAttack(first: Enemy): void {
     const h = store.stats();
     const roll = rollAttack(h, this.rng);
-    // compress the swing when attack speed outruns the default animation
-    const k = Math.min(1, 1 / h.aspd / 0.42);
-    const gap = Math.max(90, 150 * k);
-    this.speedLines();
-    for (let i = 0; i < roll.hits; i++) {
-      this.time.delayedCall(i * gap, () => {
-        if (this.heroDead) return;
-        const sw = HERO_SWINGS[this.swingIdx++ % HERO_SWINGS.length];
-        this.hero.play(
-          [
-            [sw[0], 65 * k],
-            [sw[1], 55 * k],
-            [sw[2], 120 * k],
-          ],
-          { trail: true },
-        );
-        this.tweens.add({ targets: this.hero.root, x: HERO_X + 30, duration: 70, yoyo: true, ease: 'Quad.Out' });
-        this.time.delayedCall(95 * k, () => {
-          const t = target.dead ? this.frontEnemy() : target;
-          if (!t || !this.engaged(t)) return;
-          const c = this.chest(t);
-          this.cutLine(c.x, c.y, roll.crit, roll.crit ? 0xffd23f : 0xffffff);
-          this.damageEnemy(t, roll.damage, roll.crit ? 'crit' : 'normal');
-          if (roll.crit) {
-            this.hitstop(60);
-            this.cameras.main.shake(100, 0.007);
-          } else {
-            this.hitstop(18);
-          }
-        });
+    const targets = this.pickTargets(first, roll.hits);
+    const chain = targets.length > 1 ? 2 : 3;
+    const weights = chain === 3 ? [0.25, 0.25, 0.5] : [0.4, 0.6];
+    const plan: { t: Enemy; dmg: Big; heavy: boolean }[] = [];
+    for (const t of targets) {
+      for (let c = 0; c < chain; c++) plan.push({ t, dmg: roll.damage.mul(weights[c]), heavy: c === chain - 1 });
+    }
+    // squeeze the whole combo into ~90% of the attack interval
+    const natural = plan.reduce((a, p) => a + (p.heavy ? HEAVY_GAP : LIGHT_GAP), 0);
+    const k = Math.min(1, ((1 / h.aspd) * 900) / natural);
+    const seq = ++this.attackSeq;
+    let at = 0;
+    plan.forEach((p, i) => {
+      this.time.delayedCall(at, () => this.dashStrike(p.t, p.dmg, roll.crit, p.heavy, k, seq, i === plan.length - 1));
+      at += (p.heavy ? HEAVY_GAP : LIGHT_GAP) * k;
+    });
+  }
+
+  private resetHeroBody(): void {
+    const hero = this.hero.root;
+    this.tweens.killTweensOf(hero);
+    hero.setY(GROUND_Y).setScale(HERO_SCALE);
+  }
+
+  /** Squash & stretch on the hero's whole body. */
+  private heroSquash(sx: number, sy: number, ms: number, back = 140): void {
+    const hero = this.hero.root;
+    this.tweens.add({
+      targets: hero,
+      scaleX: HERO_SCALE * sx,
+      scaleY: HERO_SCALE * sy,
+      duration: ms,
+      ease: 'Quad.Out',
+      onComplete: () => this.tweens.add({ targets: hero, scaleX: HERO_SCALE, scaleY: HERO_SCALE, duration: back, ease: 'Back.Out' }),
+    });
+  }
+
+  /** Ninja smoke: a few grey puffs that swell and fade. */
+  private smokePuff(x: number, y: number, n: number, tint = 0xd9d6e0): void {
+    for (let i = 0; i < n; i++) {
+      const p = this.add
+        .image(x + Phaser.Math.Between(-22, 22), y + Phaser.Math.Between(-30, 30), 'smoke')
+        .setDepth(14)
+        .setTint(tint)
+        .setScale(0.5)
+        .setAlpha(0.9);
+      this.tweens.add({
+        targets: p,
+        scale: Phaser.Math.FloatBetween(1.3, 2),
+        alpha: 0,
+        y: p.y - 20,
+        duration: Phaser.Math.Between(320, 520),
+        ease: 'Quad.Out',
+        onComplete: () => p.destroy(),
       });
     }
+  }
+
+  /** A glint on the blade at the top of the wind-up: "here it comes". */
+  private glint(): void {
+    const p = this.hero.weaponTip();
+    const s = this.add.image(p.x, p.y, 'spark').setDepth(24).setScale(0).setTint(0xfff6c2);
+    this.tweens.add({ targets: s, scale: 2.2, angle: 90, duration: 90, yoyo: true, ease: 'Quad.Out', onComplete: () => s.destroy() });
+  }
+
+  /**
+   * Dash to the target leaving afterimages, then a light swing or a heavy move with
+   * anticipation, squash & stretch and a bigger impact. The last strike walks home.
+   */
+  private dashStrike(target: Enemy, dmg: Big, crit: boolean, heavy: boolean, k: number, seq: number, last: boolean): void {
+    if (this.heroDead) return;
+    const t = target.dead ? this.frontEnemy() : target;
+    if (!t || !this.inReach(t)) {
+      if (last) this.returnHome(seq);
+      return;
+    }
+    const move: HeavyMove | null = heavy ? HEAVY_ORDER[this.heavyIdx++ % HEAVY_ORDER.length] : null;
+    const hero = this.hero.root;
+    const f: 1 | -1 = t.root.x >= hero.x ? 1 : -1;
+    this.hero.setFacing(f);
+    const reach = STRIKE_DIST + (t.boss ? 50 : 0) + (move === 'thrust' ? 22 : move === 'kick' ? -10 : 0);
+    const dest = t.root.x - f * reach;
+    const dist = Math.abs(dest - hero.x);
+    const dashMs = dist < 14 ? 0 : Phaser.Math.Clamp(dist * 0.4, 45, 120) * k;
+    this.resetHeroBody();
+
+    // wind-up: light swings barely have one, heavy moves coil up first (anticipation)
+    const windMs = move ? 120 * k : 0;
+    const poses = move ? HEAVY_MOVES[move] : HERO_SWINGS[this.swingIdx++ % HERO_SWINGS.length];
+    this.hero.play(
+      [
+        [poses[0], Math.max(35, dashMs, windMs) + 5 * k],
+        [poses[1], (move ? 60 : 45) * k],
+        [poses[2], (move ? 170 : 90) * k],
+      ],
+      { trail: move !== 'kick' },
+    );
+
+    if (dashMs > 0) {
+      this.speedLines();
+      if (dist > 90) this.smokePuff(hero.x, GROUND_Y - 50, 2);
+      let lastGhost = 0;
+      this.tweens.add({
+        targets: hero,
+        x: dest,
+        duration: dashMs,
+        ease: 'Quad.Out',
+        onUpdate: (tw) => {
+          if (tw.elapsed - lastGhost >= 22) {
+            lastGhost = tw.elapsed;
+            this.hero.ghost(this, this.rageLeft > 0 ? RAGE_GLOW : HERO_GHOST, 0.4, 180);
+          }
+        },
+      });
+    }
+    if (move) {
+      // stretch tall while coiling; the jump actually leaves the ground
+      this.heroSquash(0.92, 1.1, Math.max(windMs, dashMs), 60);
+      this.time.delayedCall(Math.max(windMs, dashMs) * 0.6, () => this.glint());
+      if (move === 'jump') {
+        this.tweens.add({ targets: hero, y: GROUND_Y - 62, duration: Math.max(windMs, dashMs), ease: 'Quad.Out' });
+        this.tweens.add({ targets: hero, y: GROUND_Y, delay: Math.max(windMs, dashMs), duration: 55 * k, ease: 'Quad.In' });
+      }
+    }
+
+    const impactAt = Math.max(dashMs, windMs) + (move ? 55 : 40) * k;
+    this.time.delayedCall(impactAt, () => {
+      const v = t.dead ? this.frontEnemy() : t;
+      if (!v || this.heroDead) return;
+      const c = this.chest(v);
+      const finishing = !!move && !v.boss && this.aliveEnemies().length === 1 && v.hp.cmp(dmg) <= 0;
+      this.cutLine(c.x, c.y, crit || !!move, crit ? 0xffd23f : move ? 0xffb38a : 0xffffff);
+      const fx: HitFx = !move
+        ? {}
+        : move === 'kick'
+          ? { push: 70, launch: { vx: 1.7, vy: 0.6 } }
+          : move === 'rise'
+            ? { push: 16, lift: true, launch: { vx: 0.45, vy: 1.4 } }
+            : move === 'jump'
+              ? { push: 30, launch: { vx: 0.8, vy: 0.7 } }
+              : { push: 55, launch: { vx: 1.4, vy: 0.9 } };
+      this.damageEnemy(v, dmg, crit ? 'crit' : move ? 'heavy' : 'normal', undefined, fx);
+      this.hero.freeze(move ? 90 : crit ? 70 : 40);
+      if (move) {
+        this.heroSquash(1.1, 0.9, 50, 160); // land the blow: squash
+        this.cameras.main.shake(110, move === 'jump' ? 0.01 : 0.006);
+        if (move === 'jump') this.dust.explode(10, hero.x + f * 20, GROUND_Y);
+      }
+      if (finishing) {
+        // last enemy of the wave: a beat of slow motion
+        this.hitstop(150, true);
+        this.punch(0.07);
+      } else {
+        this.punch(move ? 0.03 : crit ? 0.035 : 0.012);
+      }
+      if (crit) this.cameras.main.shake(100, 0.007);
+    });
+    if (last) this.time.delayedCall(impactAt + (move ? 260 : 200) * k, () => this.returnHome(seq));
+  }
+
+  /** Slide back to the centre unless a newer attack has taken over. */
+  private returnHome(seq: number): void {
+    if (seq !== this.attackSeq || this.heroDead) return;
+    const hero = this.hero.root;
+    if (Math.abs(hero.x - HERO_X) < 6) return;
+    this.resetHeroBody();
+    this.tweens.add({ targets: hero, x: HERO_X, duration: 170, ease: 'Quad.InOut' });
   }
 
   private enemyAttack(e: Enemy): void {
@@ -549,7 +916,7 @@ export class BattleScene extends Phaser.Scene {
       [POSES.idle, 220],
     ]);
     const windup = e.boss ? 230 : 180;
-    this.tweens.add({ targets: e.root, x: e.root.x - (e.boss ? 40 : 26), duration: 90, delay: windup - 90, yoyo: true, ease: 'Quad.In' });
+    this.tweens.add({ targets: e.root, x: e.root.x - e.side * (e.boss ? 40 : 26), duration: 90, delay: windup - 90, yoyo: true, ease: 'Quad.In' });
     this.time.delayedCall(windup, () => {
       if (e.dead || this.heroDead) return;
       this.heroHp = this.heroHp.sub(e.atk);
@@ -560,7 +927,7 @@ export class BattleScene extends Phaser.Scene {
           [POSES.idle, 160],
         ]);
       }
-      this.damageText(HERO_X, GROUND_Y - 200, e.atk.format(), 'hurt');
+      this.damageText(this.hero.root.x, GROUND_Y - 200, e.atk.format(), 'hurt');
       if (e.boss) this.cameras.main.shake(140, 0.007);
       if (this.heroHp.cmp(Big.ZERO) <= 0) this.onHeroDeath();
     });
@@ -577,12 +944,13 @@ export class BattleScene extends Phaser.Scene {
     this.hero.mode = 'ko';
     this.hero.play([]);
     this.hero.spin = 0;
+    this.tweens.killTweensOf(this.hero.root);
     this.tweens.add({ targets: this.hero.root, angle: -80, alpha: 0.4, y: GROUND_Y + 6, duration: 420, ease: 'Quad.In' });
     this.cameras.main.shake(260, 0.011);
     this.time.delayedCall(1300, () => {
       this.clearEnemies();
       this.applyPalette();
-      this.hero.root.setAngle(0).setAlpha(1).setY(GROUND_Y).setX(HERO_X);
+      this.hero.root.setAngle(0).setAlpha(1).setY(GROUND_Y).setX(HERO_X).setScale(HERO_SCALE);
       this.hero.mode = 'idle';
       this.heroHp = store.stats().maxHp;
       this.heroDead = false;
@@ -601,86 +969,158 @@ export class BattleScene extends Phaser.Scene {
       store.battle.rageActive = true;
       this.hero.tint = RAGE_COLOR;
       this.hero.setGlow(RAGE_GLOW);
-      this.rageAura.setAlpha(0.25);
+      this.rageAura.setAlpha(0.22);
+      this.smokePuff(this.hero.root.x, GROUND_Y - 70, 4, 0x5c0012);
       this.tweens.add({ targets: this.rageAura, scale: { from: 0.6, to: 1 }, duration: 260, ease: 'Back.Out' });
       this.cameras.main.flash(120, 255, 80, 80);
-      this.impactBurst(HERO_X, GROUND_Y - 90, true, 0xff3b3b);
+      this.impactBurst(this.hero.root.x, GROUND_Y - 90, true, 0xff3b3b);
       return true;
     }
-    const targets = this.aliveEnemies().filter((e) => e.root.x < VIEW_W - 20);
+    const targets = this.aliveEnemies().filter((e) => e.root.x > 20 && e.root.x < VIEW_W - 20);
     if (!front || targets.length === 0) return false;
     const dmg = skillDamage(store.state, h, id);
 
     if (id === 'slash') {
-      const col = { css: '#90e0ef', hex: 0x90e0ef };
+      // 수리검 난무: three spinning stars that pierce everything in a line (damage split between them)
+      const col = SKILL_COL.slash;
+      // aim at the main target now (same-frame attacks may not have turned the hero yet)
+      const aim = (from: number, fallback: 1 | -1): 1 | -1 =>
+        front.dead || Math.abs(front.root.x - from) < 1 ? fallback : front.root.x > from ? 1 : -1;
+      const f0 = aim(this.hero.root.x, this.hero.facing);
+      this.hero.setFacing(f0);
+      const per = dmg.mul(1 / 3);
       this.hero.play(
         [
-          [HERO_SWINGS[1][0], 70],
-          [HERO_SWINGS[1][1], 60],
-          [HERO_SWINGS[1][2], 160],
+          [HERO_SWINGS[1][0], 60],
+          [HERO_SWINGS[1][1], 50],
+          [HERO_SWINGS[1][2], 200],
         ],
         { trail: true },
       );
-      const wave = this.add.image(HERO_X + 60, GROUND_Y - 80, 'wave').setDepth(16).setScale(1.1);
-      const hit = new Set<Enemy>();
-      this.tweens.add({
-        targets: wave,
-        x: VIEW_W + 100,
-        delay: 110,
-        duration: 420,
-        ease: 'Quad.In',
-        onUpdate: () => {
-          for (const e of this.aliveEnemies()) {
-            if (!hit.has(e) && Math.abs(e.root.x - wave.x) < 50) {
-              hit.add(e);
-              const c = this.chest(e);
-              this.cutLine(c.x, c.y, true, col.hex);
-              this.damageEnemy(e, dmg, 'skill', col);
-              this.hitstop(35);
-            }
-          }
-        },
-        onComplete: () => wave.destroy(),
+      [GROUND_Y - 96, GROUND_Y - 70, GROUND_Y - 118].forEach((y, i) => {
+        this.time.delayedCall(60 + i * 70, () => {
+          // re-aim per shot from the hero's current x toward the locked target
+          const f = aim(this.hero.root.x, f0);
+          const star = this.add.image(this.hero.root.x + 40 * f, y, 'shuriken').setDepth(16).setScale(0.9);
+          const hit = new Set<Enemy>();
+          this.tweens.add({ targets: star, angle: f * 1440, duration: 520 });
+          this.tweens.add({
+            targets: star,
+            x: f > 0 ? VIEW_W + 60 : -60,
+            duration: 520,
+            ease: 'Linear',
+            onUpdate: () => {
+              for (const e of this.aliveEnemies()) {
+                if (!hit.has(e) && Math.abs(e.root.x - star.x) < 34) {
+                  hit.add(e);
+                  this.damageEnemy(e, per, 'skill', col, { push: 14 });
+                  if (i === 0 && hit.size === 1) this.punch(0.02);
+                }
+              }
+            },
+            onComplete: () => star.destroy(),
+          });
+        });
       });
     } else if (id === 'whirl') {
+      // 그림자 난무: vanish into smoke, blink from enemy to enemy cutting everyone, reappear
       const d = skillDef('whirl');
-      const col = { css: '#e0aaff', hex: 0xc77dff };
-      const total = d.hits * 110;
-      this.hero.play(
-        [
-          [POSES.whirl, 60],
-          [POSES.whirl, total],
-        ],
-        { trail: true },
-      );
-      this.hero.spin = 1600;
-      this.time.delayedCall(total + 60, () => (this.hero.spin = 0));
+      const col = SKILL_COL.whirl;
+      const seq = ++this.attackSeq;
+      const step = 120;
+      this.castingUntil = this.game.loop.time + d.hits * step + 220;
+      this.smokePuff(this.hero.root.x, GROUND_Y - 60, 5);
+      this.hero.root.setAlpha(0.55);
       for (let i = 0; i < d.hits; i++) {
-        this.time.delayedCall(60 + i * 110, () => {
-          const ring = this.add.image(HERO_X + 20, GROUND_Y - 80, 'slash').setScale(1.5).setAlpha(0.8).setDepth(15);
-          ring.setAngle(i * 72).setTint(col.hex);
-          this.tweens.add({ targets: ring, alpha: 0, scale: 1.6, duration: 160, onComplete: () => ring.destroy() });
-          for (const e of this.aliveEnemies()) if (e.root.x < HERO_X + 320) this.damageEnemy(e, dmg, 'skill', col);
+        this.time.delayedCall(80 + i * step, () => {
+          if (this.heroDead) return;
+          const pool = this.aliveEnemies().filter((e) => Math.abs(e.root.x - HERO_X) < 320);
+          const tgt = pool[Math.floor(this.rng() * pool.length)];
+          if (tgt) {
+            const side: 1 | -1 = this.rng() < 0.5 ? 1 : -1;
+            this.hero.ghost(this, HERO_GHOST, 0.45, 220);
+            this.resetHeroBody();
+            this.hero.root.setX(tgt.root.x - side * STRIKE_DIST).setAlpha(0.55);
+            this.hero.setFacing(side);
+            const sw = HERO_SWINGS[i % HERO_SWINGS.length];
+            this.hero.play(
+              [
+                [sw[0], 25],
+                [sw[1], 35],
+                [sw[2], 60],
+              ],
+              { trail: true },
+            );
+          }
+          for (const e of pool) {
+            const c = this.chest(e);
+            this.cutLine(c.x, c.y, false, col.hex);
+            this.damageEnemy(e, dmg, 'skill', col);
+          }
+          this.punch(0.015);
           this.cameras.main.shake(60, 0.004);
         });
       }
-    } else if (id === 'thunder') {
-      const col = { css: '#ffe066', hex: 0xffe066 };
-      this.hero.play([
-        [HERO_SWINGS[2][1], 90],
-        [HERO_SWINGS[2][2], 300],
-      ]);
-      this.cameras.main.flash(140, 255, 255, 210);
-      targets.forEach((e, i) => {
-        this.time.delayedCall(80 + i * 55, () => {
-          const bolt = this.add.image(e.root.x, e.root.y - 6, 'bolt').setOrigin(0.5, 1).setDepth(18).setScale(1, 0.1);
-          this.tweens.add({ targets: bolt, scaleY: 1.1, duration: 70, ease: 'Expo.Out' });
-          this.tweens.add({ targets: bolt, alpha: 0, delay: 140, duration: 200, onComplete: () => bolt.destroy() });
-          this.damageEnemy(e, dmg, 'skill', col);
-        });
+      this.time.delayedCall(80 + d.hits * step, () => {
+        this.hero.root.setAlpha(1);
+        this.smokePuff(this.hero.root.x, GROUND_Y - 60, 4);
+        this.returnHome(seq);
       });
-      this.hitstop(90);
-      this.cameras.main.shake(280, 0.013);
+    } else if (id === 'thunder') {
+      // 일섬: the world dims, a held breath, one dash across the screen… then everything is cut at once
+      const col = SKILL_COL.thunder;
+      const seq = ++this.attackSeq;
+      const f = this.hero.facing;
+      const hero = this.hero.root;
+      this.castingUntil = this.game.loop.time + 1000;
+      this.resetHeroBody();
+      this.tweens.add({ targets: this.dark, alpha: 0.5, duration: 140 });
+      this.hero.play([[HEAVY_MOVES.thrust[0], 220]]);
+      this.time.delayedCall(170, () => this.glint());
+      this.time.delayedCall(260, () => {
+        if (this.heroDead) return;
+        const fromX = hero.x;
+        const toX = f > 0 ? VIEW_W - 70 : 70;
+        this.hero.play([
+          [HEAVY_MOVES.thrust[1], 60],
+          [HEAVY_MOVES.thrust[2], 400],
+        ]);
+        let lastGhost = 0;
+        this.tweens.add({
+          targets: hero,
+          x: toX,
+          duration: 90,
+          ease: 'Quad.In',
+          onUpdate: (tw) => {
+            if (tw.elapsed - lastGhost >= 15) {
+              lastGhost = tw.elapsed;
+              this.hero.ghost(this, 0xffffff, 0.5, 260);
+            }
+          },
+        });
+        // the flash line along the path
+        const line = this.add
+          .image((fromX + toX) / 2, GROUND_Y - 78, 'cut')
+          .setDepth(24)
+          .setScale(0, 1.6);
+        this.tweens.add({ targets: line, scaleX: Math.abs(toX - fromX) / 240, duration: 90, ease: 'Expo.Out' });
+        this.tweens.add({ targets: line, scaleY: 0, alpha: 0, delay: 360, duration: 200, onComplete: () => line.destroy() });
+      });
+      // …silence… then every enemy splits at once
+      this.time.delayedCall(260 + 90 + 260, () => {
+        this.cameras.main.flash(160, 255, 255, 255);
+        for (const e of this.aliveEnemies()) {
+          if (e.root.x < 20 || e.root.x > VIEW_W - 20) continue;
+          const c = this.chest(e);
+          this.cutLine(c.x, c.y, true, col.hex);
+          this.damageEnemy(e, dmg, 'skill', col, { push: 40, launch: { vx: 0.9, vy: 1.2 } });
+        }
+        this.hitstop(70);
+        this.punch(0.05);
+        this.cameras.main.shake(280, 0.013);
+        this.tweens.add({ targets: this.dark, alpha: 0, duration: 260 });
+      });
+      this.time.delayedCall(1000, () => this.returnHome(seq));
     }
     return true;
   }
@@ -745,13 +1185,15 @@ export class BattleScene extends Phaser.Scene {
 
     // drop finished corpses and close ranks so the next enemy steps up
     this.enemies = this.enemies.filter((e) => !e.dead || e.root.active);
-    const alive = this.aliveEnemies().sort((a, b) => a.root.x - b.root.x);
-    alive.forEach((e, i) => {
+    const alive = this.aliveEnemies().sort((a, b) => Math.abs(a.root.x - HERO_X) - Math.abs(b.root.x - HERO_X));
+    const nextSlot = { [1]: 0, [-1]: 0 } as Record<1 | -1, number>;
+    for (const e of alive) {
+      const i = nextSlot[e.side]++; // slots count outward from the hero, per side
       if (e.slot !== i) {
         e.slot = i;
         e.root.setDepth(10 - i);
       }
-    });
+    }
 
     // spawning
     if (!this.heroDead && alive.length === 0 && !this.bossActive) {
@@ -759,7 +1201,7 @@ export class BattleScene extends Phaser.Scene {
       if (this.spawnCd <= 0) {
         if (this.dungeon) {
           if (this.dungeon.kind === 'gold') {
-            for (let i = 0; i < STAGE.waveSize; i++) this.spawnEnemy(false, i);
+            this.spawnWave(STAGE.waveSize);
           } else if (!this.dungeon.bossSpawned) {
             this.dungeon.bossSpawned = true;
             this.spawnEnemy(true, 0);
@@ -771,34 +1213,46 @@ export class BattleScene extends Phaser.Scene {
         } else {
           const remaining = STAGE.mobsPerStage - s.stageKills;
           const n = remaining > 0 ? Math.min(STAGE.waveSize, remaining) : STAGE.waveSize; // farming once quota is met
-          for (let i = 0; i < n; i++) this.spawnEnemy(false, i);
+          this.spawnWave(n);
         }
         this.spawnCd = this.dungeon ? 0.12 : 0.25;
       }
     }
 
     // movement: enemies run in; world scrolls while nobody is engaged
-    const anyEngaged = alive.some((e) => this.engaged(e));
-    if (!this.heroDead) this.hero.mode = anyEngaged ? 'idle' : 'run';
+    const anyEngaged = alive.some((e) => this.inReach(e));
+    // surrounded: each side's front enemy attacks half as often, so total incoming damage stays the same
+    const sidesEngaged = new Set(alive.filter((e) => this.engaged(e)).map((e) => e.side)).size || 1;
+    if (!this.heroDead) {
+      this.hero.mode = anyEngaged ? 'idle' : 'run';
+      if (!anyEngaged) {
+        this.hero.setFacing(1);
+        // nothing left to hit: drift back to the centre
+        if (Math.abs(this.hero.root.x - HERO_X) > 6 && !this.tweens.isTweening(this.hero.root)) this.returnHome(this.attackSeq);
+      }
+    }
     if (!anyEngaged && !this.heroDead) {
       const scroll = RUN_SPEED * dt;
       this.ground.tilePositionX += scroll;
-      this.hills.tilePositionX += scroll * 0.35;
-      this.hills2.tilePositionX += scroll * 0.15;
+      this.near.tilePositionX += scroll * 0.8;
+      this.mid.tilePositionX += scroll * 0.45 / (this.mid.tileScaleX || 1);
+      this.hills.tilePositionX += scroll * 0.2;
+      this.hills2.tilePositionX += scroll * 0.08;
     }
     for (const e of alive) {
       const stop = this.stopX(e);
-      if (e.root.x > stop) {
-        e.root.x = Math.max(stop, e.root.x - (RUN_SPEED + 80) * dt);
+      const away = (e.root.x - stop) * e.side; // > 0 while still approaching
+      if (away > 0) {
+        e.root.x -= e.side * Math.min(away, (RUN_SPEED + 80) * dt);
         // knockback nudges them back a little; only show running when truly approaching
-        e.stick.mode = e.root.x > stop + 45 ? 'run' : 'idle';
+        e.stick.mode = away > 45 ? 'run' : 'idle';
       } else {
         e.stick.mode = 'idle';
         if (!this.heroDead) {
           e.attackTimer -= dt;
           if (e.attackTimer <= 0 && (e.slot === 0 || e.boss)) {
             this.enemyAttack(e);
-            e.attackTimer = e.boss ? BOSS_ATTACK_INTERVAL : MOB_ATTACK_INTERVAL;
+            e.attackTimer = (e.boss ? BOSS_ATTACK_INTERVAL : MOB_ATTACK_INTERVAL) * sidesEngaged;
           }
         }
       }
@@ -807,21 +1261,27 @@ export class BattleScene extends Phaser.Scene {
     // animate rigs (dead ones keep flailing while they fly)
     this.hero.update(dtMs);
     for (const e of this.enemies) if (e.root.active) e.stick.update(dtMs);
+    for (const d of this.ragdolls) d.update(dtMs);
+    this.ragdolls = this.ragdolls.filter((d) => !d.done);
 
     // hero auto-attack
     if (!this.heroDead) {
       this.attackCd -= dt;
       const front = this.frontEnemy();
-      if (front && this.engaged(front) && this.attackCd <= 0) {
+      const casting = this.game.loop.time < this.castingUntil;
+      if (front && this.inReach(front) && this.attackCd <= 0 && !casting) {
         this.heroAttack(front);
         this.attackCd = 1 / h.aspd;
       }
-      // skills auto-cast
+      // skills auto-cast, at most one per SKILL_GAP_SEC so a fight doesn't open with all of them at once
+      this.skillGap = Math.max(0, this.skillGap - dt);
       for (const def of SKILLS) {
         if (s.skillLevels[def.id] <= 0) continue;
         this.skillCd[def.id] = Math.max(0, this.skillCd[def.id] - dt);
-        if (this.skillCd[def.id] === 0 && front && this.engaged(front) && this.castSkill(def.id)) {
+        if (this.skillGap > 0) continue;
+        if (this.skillCd[def.id] === 0 && front && this.inReach(front) && this.castSkill(def.id)) {
           this.skillCd[def.id] = def.cooldown;
+          this.skillGap = SKILL_GAP_SEC;
         }
       }
     }
@@ -852,6 +1312,7 @@ export class BattleScene extends Phaser.Scene {
     const b = store.battle;
     const h = store.stats();
     b.heroHpRatio = this.heroDead ? 0 : Math.max(0, Math.min(1, this.heroHp.ratio(h.maxHp)));
+    this.drawHeroBar(b.heroHpRatio); // drawn in-scene so it follows the hero's dashes
     b.bossActive = this.bossActive;
     b.bossTimeLeft = Math.max(0, this.bossTimer);
     const boss = this.enemies.find((e) => e.boss && !e.dead);

@@ -22,7 +22,8 @@ Android는 Capacitor 8(`android/`)로 만든다. 필요한 것: Android SDK(`~/L
 | `src/core/dungeon.ts` | 황금 동굴·보석 광산 수치와 입장·정산 규칙 |
 | `src/game/store.ts` | 게임 상태 + 구독 + 자동 저장 (localStorage) |
 | `src/scenes/BootScene.ts` | 코드로 텍스처 생성 (외부 아트 없음) |
-| `src/scenes/stickman.ts` | 관절 리그로 그리는 스틱맨, 포즈 보간, 검 궤적 |
+| `src/scenes/stickman.ts` | 관절 리그로 그리는 스틱맨, 포즈 보간, 검 궤적, 묵직한 기술 포즈 |
+| `src/scenes/ragdoll.ts` | 죽은 적을 버렛 물리로 날리는 래그돌 |
 | `src/scenes/BattleScene.ts` | 자동 전투, 타격감 연출, 스킬, 보스, 던전 모드 |
 | `src/ui/hud.ts` | HTML HUD와 강화·스킬·장비·퀘스트·던전 탭, 팝업 |
 | `tests/` | Vitest. `balance.test.ts`는 스테이지 도달 시간을 출력 |
@@ -32,7 +33,7 @@ Android는 Capacitor 8(`android/`)로 만든다. 필요한 것: Android SDK(`~/L
 ## MVP 범위
 
 - 자동 전투: 5마리씩 몰려오는 몹을 16마리 처치하면 보스(30초 제한)가 나온다. 실패하면 파밍하다가 "보스 도전"을 누른다.
-- 그래픽: 스틱맨 리그(`src/scenes/stickman.ts`)를 코드로 그린다. 검 궤적, 베기 선, 충격 파편, 큰 데미지 숫자, 콤보, 히트스톱 연출
+- 그래픽: 스틱맨 리그(`src/scenes/stickman.ts`)를 코드로 그린다. 돌진 연타(가벼움·가벼움·묵직함), 잔상, 부분 히트스톱, 줌 펀치, 래그돌 사망, 검 궤적, 큰 데미지 숫자, 콤보
 - 골드 강화 스탯 7종: 공격력, 체력, 회복, 공속, 치명타 확률, 치명타 피해, 연속 베기
 - 자동 시전 스킬 4종: 참격파, 회전베기, 낙뢰, 광폭화
 - 장비 소환(💎): 보유 효과 합산, 장착 효과 ×3, 중복 장비로 강화
