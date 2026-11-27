@@ -38,6 +38,10 @@ import {
 } from '../core/quests';
 import type { DungeonResult } from '../scenes/BattleScene';
 import { store } from '../game/store';
+import iconShuriken from '../assets/icons/skill-shuriken.png';
+import iconShadow from '../assets/icons/skill-shadow.png';
+import iconFlash from '../assets/icons/skill-flash.png';
+import iconAura from '../assets/icons/skill-aura.png';
 
 type Tab = 'stats' | 'skills' | 'gear' | 'quests' | 'dungeon';
 type BuyMode = 1 | 10 | 'max';
@@ -51,16 +55,29 @@ let onChallengeBoss: () => void = () => {};
 let enterDungeon: (kind: DungeonKind) => boolean = () => false;
 let inDungeon: () => boolean = () => false;
 
-const SKILL_ICONS: Record<SkillId, string> = { slash: '✴️', whirl: '👥', thunder: '🌙', rage: '🩸' };
+/** 스킬 아이콘 PNG (수리검 · 그림자 · 일섬 · 살기). */
+const SKILL_ICONS: Record<SkillId, string> = { slash: iconShuriken, whirl: iconShadow, thunder: iconFlash, rage: iconAura };
+/** index.html 스프라이트의 먹색 도형 id. */
 const STAT_ICONS: Record<StatId, string> = {
-  atk: '⚔️',
-  hp: '❤️',
-  regen: '💚',
-  aspd: '💨',
-  critRate: '🎯',
-  critDmg: '💥',
-  multiShot: '✨',
+  atk: 'i-sword',
+  hp: 'i-heart',
+  regen: 'i-leaf',
+  aspd: 'i-wind',
+  critRate: 'i-target',
+  critDmg: 'i-burst',
+  multiShot: 'i-multi',
 };
+/** 장 제목에 쓰는 챕터별 장소 이름 (1부터, 5 이후 반복). */
+const CHAPTER_NAMES = ['대나무 숲', '벚꽃 마을', '석양 성곽', '달밤 신사', '설산'];
+
+const sym = (id: string, cls = 'sv'): string => `<svg class="${cls}" viewBox="0 0 24 24"><use href="#${id}" /></svg>`;
+const coin = (): string => sym('i-coin-gold', 'ic coin');
+const gemIc = (): string => sym('i-gem', 'ic gem');
+const skillImg = (id: SkillId): string => `<img src="${SKILL_ICONS[id]}" alt="" draggable="false" />`;
+/** 던전 제목 앞의 이모지·기호를 떼고 이름만 남긴다. */
+const plainTitle = (t: string): string => t.replace(/^[^\p{L}\p{N}]+/u, '');
+/** "💰 황금 동굴 · 3처치" → "황금 동굴" */
+const dungeonName = (t: string): string => plainTitle(t).replace(/\s*·.*$/, '');
 
 export function mountHud(opts: {
   onChallengeBoss: () => void;
@@ -82,7 +99,7 @@ export function mountHud(opts: {
   $('#modal').addEventListener('click', onModalClick);
   $('#boss-btn').addEventListener('click', () => onChallengeBoss());
   $('#skillbar').innerHTML = SKILLS.map(
-    (s) => `<div class="skill-slot" data-skill="${s.id}"><span>${SKILL_ICONS[s.id]}</span><i></i></div>`,
+    (s) => `<div class="skill-slot" data-skill="${s.id}">${skillImg(s.id)}<i></i></div>`,
   ).join('');
   store.subscribe(queueRender);
   window.addEventListener('passive-gold', (ev) => floatGain((ev as CustomEvent<string>).detail));
@@ -121,12 +138,13 @@ function tick(): void {
   const d = b.dungeon;
   bossBox.classList.toggle('active', b.bossActive || !!d);
   if (d) {
-    $('#boss-name').textContent = d.title;
+    $('#boss-name').textContent = plainTitle(d.title);
+    $('#place').textContent = dungeonName(d.title);
     $('#boss-time').textContent = `${d.timeLeft.toFixed(1)}s`;
     $('#boss-hp').style.display = d.hpRatio === null ? 'none' : '';
     if (d.hpRatio !== null) $('#boss-hp i').style.width = `${(d.hpRatio * 100).toFixed(1)}%`;
   } else if (b.bossActive) {
-    $('#boss-name').textContent = '👹 BOSS';
+    $('#boss-name').textContent = 'BOSS';
     $('#boss-hp').style.display = '';
     $('#boss-hp i').style.width = `${(b.bossHpRatio * 100).toFixed(1)}%`;
     $('#boss-time').textContent = `${b.bossTimeLeft.toFixed(1)}s`;
@@ -151,6 +169,8 @@ function render(): void {
   $('#passive').textContent = `+${passiveGoldPerSec(s).format()}/s`;
   $('#gems').textContent = s.gems.toLocaleString('en-US');
   $('#stage').textContent = `STAGE ${info.label}`;
+  const dg = store.battle.dungeon;
+  $('#place').textContent = dg ? dungeonName(dg.title) : CHAPTER_NAMES[(info.chapter - 1) % CHAPTER_NAMES.length];
   $('#power').textContent = `전투력 ${combatPower(h).format()}`;
   const prog = Math.min(1, s.stageKills / STAGE.mobsPerStage);
   $('#wave i').style.width = `${prog * 100}%`;
@@ -223,13 +243,13 @@ function statValueText(id: StatId): string {
 function renderStats(): string {
   const s = store.state;
   const modes: BuyMode[] = [1, 10, 'max'];
-  const head = `<div class="row-head"><span>골드로 영웅을 강화하세요</span><div class="seg">${modes
-    .map((m) => `<button data-action="mode" data-mode="${m}" class="${buyMode === m ? 'on' : ''}">${m === 'max' ? 'MAX' : 'x' + m}</button>`)
+  const head = `<div class="row-head"><h2>능력치 강화</h2><div class="seg">${modes
+    .map((m) => `<button data-action="mode" data-mode="${m}" class="${buyMode === m ? 'on' : ''}">${m === 'max' ? 'MAX' : '×' + m}</button>`)
     .join('')}</div></div>`;
   const rows = STATS.map((d) => {
     const lv = s.statLevels[d.id];
     if (s.bestStage < d.unlockStage) {
-      return `<div class="row locked"><b class="ico">🔒</b><div class="meta"><b>${d.name}</b><small>스테이지 ${stageInfo(d.unlockStage).label} 도달 시 해금</small></div></div>`;
+      return `<div class="row locked"><b class="ico">${sym('i-lock')}</b><div class="meta"><b>${d.name}</b><small>스테이지 ${stageInfo(d.unlockStage).label} 도달 시 해금</small></div></div>`;
     }
     const maxed = lv >= d.maxLevel;
     let count = buyMode === 'max' ? affordableLevels(d.id, lv, s.gold) : Math.min(buyMode, d.maxLevel - lv);
@@ -237,10 +257,11 @@ function renderStats(): string {
     const cost = maxed ? Big.ZERO : statCostN(d.id, lv, Math.max(1, count));
     const can = !maxed && s.gold.gte(cost);
     return `<div class="row">
-      <b class="ico">${STAT_ICONS[d.id]}</b>
-      <div class="meta"><b>${d.name} <em>Lv.${lv}</em></b><small>${statValueText(d.id)}</small></div>
+      <b class="ico">${sym(STAT_ICONS[d.id])}</b>
+      <div class="meta"><b>${d.name}</b><small>Lv.${lv}</small></div>
+      <span class="val">${statValueText(d.id)}</span>
       <button class="buy ${can ? '' : 'off'}" data-action="stat" data-id="${d.id}" ${maxed ? 'disabled' : ''}>
-        ${maxed ? 'MAX' : `<span>+${Math.max(1, count)}</span><span class="cost">🪙 ${cost.format()}</span>`}
+        ${maxed ? 'MAX' : `<span>+${Math.max(1, count)}</span><span class="cost">${coin()} ${cost.format()}</span>`}
       </button>
     </div>`;
   }).join('');
@@ -253,7 +274,7 @@ function renderSkills(): string {
   return SKILLS.map((d) => {
     const lv = s.skillLevels[d.id];
     if (!skillUnlocked(s, d.id)) {
-      return `<div class="row locked"><b class="ico">🔒</b><div class="meta"><b>${d.name}</b><small>스테이지 ${stageInfo(d.unlockStage).label} 도달 시 해금</small></div></div>`;
+      return `<div class="row locked"><b class="ico">${sym('i-lock')}</b><div class="meta"><b>${d.name}</b><small>스테이지 ${stageInfo(d.unlockStage).label} 도달 시 해금</small></div></div>`;
     }
     const cost = skillCost(d.id, lv);
     const can = s.gold.gte(cost);
@@ -262,10 +283,10 @@ function renderSkills(): string {
         ? `${d.buffDuration}초간 공격력 x${(1.5 + 0.1 * Math.max(0, lv - 1)).toFixed(1)}`
         : `피해 ${skillDamage({ ...s, skillLevels: { ...s.skillLevels, [d.id]: Math.max(1, lv) } }, h, d.id).format()}${d.hits > 1 ? ` x${d.hits}` : ''}`;
     return `<div class="row">
-      <b class="ico">${SKILL_ICONS[d.id]}</b>
+      <b class="ico img">${skillImg(d.id)}</b>
       <div class="meta"><b>${d.name} <em>${lv > 0 ? 'Lv.' + lv : '미습득'}</em></b><small>${d.desc} · ${effect} · 쿨 ${d.cooldown}s</small></div>
       <button class="buy ${can ? '' : 'off'}" data-action="skill" data-id="${d.id}">
-        <span>${lv > 0 ? '강화' : '습득'}</span><span class="cost">🪙 ${cost.format()}</span>
+        <span>${lv > 0 ? '강화' : '습득'}</span><span class="cost">${coin()} ${cost.format()}</span>
       </button>
     </div>`;
   }).join('');
@@ -284,9 +305,9 @@ function questRow(v: QuestView, icon: string, action: string, fmt: (n: number) =
   const pct = Math.min(100, (v.progress / v.goal) * 100);
   const btn = v.claimed
     ? `<button class="buy off" disabled><span>완료</span></button>`
-    : `<button class="buy ${v.done ? 'gold' : 'off'}" data-action="${action}" data-id="${v.id}"><span>${v.done ? '받기' : '진행 중'}</span><span class="cost">💎 ${v.gems}</span></button>`;
+    : `<button class="buy ${v.done ? 'gold' : 'off'}" data-action="${action}" data-id="${v.id}"><span>${v.done ? '받기' : '진행 중'}</span><span class="cost">${gemIc()} ${v.gems}</span></button>`;
   return `<div class="row quest ${v.claimed ? 'claimed' : ''}">
-    <b class="ico">${icon}</b>
+    <b class="ico">${sym(icon)}</b>
     <div class="meta"><b>${v.label}</b><div class="qbar"><i style="width:${pct.toFixed(1)}%"></i><span>${fmt(v.progress)} / ${fmt(v.goal)}</span></div></div>
     ${btn}
   </div>`;
@@ -298,11 +319,11 @@ function renderQuests(): string {
   const daily = dailyViews(s)
     .map((v) => {
       const def = DAILY_QUESTS.find((q) => q.id === v.id)!;
-      return questRow(v, '📜', 'qclaim', def.counter === 'playSec' ? minutes : undefined);
+      return questRow(v, 'i-scroll', 'qclaim', def.counter === 'playSec' ? minutes : undefined);
     })
     .join('');
-  const all = questRow(dailyAllView(s), '🎁', 'qclaim');
-  const ach = ACHIEVEMENTS.map((a) => questRow(achievementView(s, a), '🏆', 'aclaim')).join('');
+  const all = questRow(dailyAllView(s), 'i-gift', 'qclaim');
+  const ach = ACHIEVEMENTS.map((a) => questRow(achievementView(s, a), 'i-trophy', 'aclaim')).join('');
   return `<div class="row-head"><span>일일 퀘스트</span><span>${untilMidnight()}</span></div>${daily}${all}
     <div class="row-head sec"><span>업적 · 달성할수록 목표와 보상이 커져요</span></div>${ach}`;
 }
@@ -322,32 +343,32 @@ function renderDungeon(): string {
   const m = gemDungeonInfo(lv);
   return `<div class="row-head"><span>열쇠는 매일 자정에 ${DUNGEON.keysPerDay}개씩 충전돼요</span></div>
     <div class="dg gold">
-      <div class="dg-h"><b>💰 황금 동굴</b><span class="key">🔑 ${s.daily.keys.gold} / ${DUNGEON.keysPerDay}</span></div>
+      <div class="dg-h"><b>${sym('i-gold')} 황금 동굴</b><span class="key">${sym('i-key')} ${s.daily.keys.gold} / ${DUNGEON.keysPerDay}</span></div>
       <p>${DUNGEON.durationSec}초 동안 몰려오는 황금 고블린을 쓰러뜨린 만큼 골드를 받아요.</p>
-      <small>처치당 🪙 ${g.goldPerKill.format()} · 입장 시 열쇠 1개 사용</small>
+      <small>처치당 ${coin()} ${g.goldPerKill.format()} · 입장 시 열쇠 1개 사용</small>
       ${btn('gold')}
     </div>
     <div class="dg gem">
-      <div class="dg-h"><b>💎 보석 광산 <em>Lv.${lv}</em></b><span class="key">🔑 ${s.daily.keys.gem} / ${DUNGEON.keysPerDay}</span></div>
+      <div class="dg-h"><b>${sym('i-gem')} 보석 광산 <em>Lv.${lv}</em></b><span class="key">${sym('i-key')} ${s.daily.keys.gem} / ${DUNGEON.keysPerDay}</span></div>
       <p>${DUNGEON.durationSec}초 안에 수정 골렘을 쓰러뜨리면 보석을 받고 다음 단계가 열려요.</p>
-      <small>보스 체력 ${m.bossHp.format()} · 클리어 보상 💎 ${m.gems} · 실패하면 열쇠가 줄지 않아요</small>
+      <small>보스 체력 ${m.bossHp.format()} · 클리어 보상 ${gemIc()} ${m.gems} · 실패하면 열쇠가 줄지 않아요</small>
       ${btn('gem')}
     </div>`;
 }
 
 function showDungeonResult(r: DungeonResult): void {
   if (r.kind === 'gold') {
-    openModal(`<h3>💰 황금 동굴</h3>
+    openModal(`<h3>황금 동굴</h3>
       <p class="idle-time">고블린 ${r.kills}마리를 쓰러뜨렸어요</p>
-      <div class="idle-rw"><span>🪙 ${r.gold}</span></div>
+      <div class="idle-rw"><span>${coin()} ${r.gold}</span></div>
       <button class="buy wide gold" data-action="close">확인</button>`);
   } else if (r.cleared) {
-    openModal(`<h3>💎 보석 광산 Lv.${r.level} 클리어!</h3>
+    openModal(`<h3>보석 광산 Lv.${r.level} 클리어!</h3>
       <p class="idle-time">다음 단계 Lv.${r.level + 1}이 열렸어요</p>
-      <div class="idle-rw"><span>💎 ${r.gems}</span></div>
+      <div class="idle-rw"><span>${gemIc()} ${r.gems}</span></div>
       <button class="buy wide gold" data-action="close">확인</button>`);
   } else {
-    openModal(`<h3>💎 보석 광산 Lv.${r.level} 실패</h3>
+    openModal(`<h3>보석 광산 Lv.${r.level} 실패</h3>
       <p class="idle-time">열쇠는 그대로예요. 더 강해져서 다시 도전하세요!</p>
       <button class="buy wide" data-action="close">확인</button>`);
   }
@@ -365,7 +386,7 @@ function gearCard(id: string, compact = false): string {
   const eq = store.state.equipped[k.type] === id;
   const canLv = g && g.copies >= gearLevelUpCost(g.level) && g.level < GEAR.maxLevel;
   return `<button class="gear r${k.rarity} ${eq ? 'eq' : ''}" data-action="gear" data-id="${id}" style="--rc:${RARITY_COLORS[k.rarity]}">
-    <span class="gi">${k.type === 'weapon' ? '🗡️' : '🛡️'}</span>
+    <span class="gi">${sym(k.type === 'weapon' ? 'i-sword2' : 'i-armor')}</span>
     <span class="gt">${k.tier + 1}</span>
     ${g ? `<span class="gl">Lv.${g.level}</span>` : ''}
     ${!compact && g ? `<span class="gc ${canLv ? 'up' : ''}">${g.copies}/${gearLevelUpCost(g.level)}</span>` : ''}
@@ -393,12 +414,12 @@ function renderGear(): string {
   const head = `<div class="gacha">
     <div><b>장비 소환</b><small>보유 효과는 모두 합산, 장착 효과는 ${GEAR.equipMulOfOwned}배</small></div>
     <div class="gbtns">
-      <button class="buy ${s.gems >= GEAR.drawCostGem ? '' : 'off'}" data-action="draw" data-n="1"><span>1회</span><span class="cost">💎 ${GEAR.drawCostGem}</span></button>
-      <button class="buy gold ${s.gems >= GEAR.draw10CostGem ? '' : 'off'}" data-action="draw" data-n="10"><span>10회</span><span class="cost">💎 ${GEAR.draw10CostGem}</span></button>
+      <button class="buy ${s.gems >= GEAR.drawCostGem ? '' : 'off'}" data-action="draw" data-n="1"><span>1회</span><span class="cost">${gemIc()} ${GEAR.drawCostGem}</span></button>
+      <button class="buy gold ${s.gems >= GEAR.draw10CostGem ? '' : 'off'}" data-action="draw" data-n="10"><span>10회</span><span class="cost">${gemIc()} ${GEAR.draw10CostGem}</span></button>
     </div>
   </div>
-  <div class="gsum"><span>🗡️ 공격력 +${sum('weapon')}%</span><span>🛡️ 체력 +${sum('armor')}%</span><button class="mini" data-action="equipbest">최고 장착</button></div>`;
-  if (owned.length === 0) return head + `<p class="empty">아직 장비가 없어요. 보스를 잡고 💎를 모아 소환해 보세요!</p>`;
+  <div class="gsum"><span>${sym('i-sword2')} 공격력 +${sum('weapon')}%</span><span>${sym('i-armor')} 체력 +${sum('armor')}%</span><button class="mini" data-action="equipbest">최고 장착</button></div>`;
+  if (owned.length === 0) return head + `<p class="empty">아직 장비가 없어요. 보스를 잡고 보석을 모아 소환해 보세요!</p>`;
   return head + `<div class="ggrid">${owned.map((id) => gearCard(id)).join('')}</div>`;
 }
 
@@ -585,7 +606,7 @@ function showGearDetail(id: string): void {
   const equip = (gearEffect(k, g.level, true) * 100).toFixed(1);
   const need = gearLevelUpCost(g.level);
   const eq = store.state.equipped[k.type] === id;
-  openModal(`<h3 style="color:${RARITY_COLORS[k.rarity]}">${gearName(k)}</h3>
+  openModal(`<h3 class="rname" style="--rc:${RARITY_COLORS[k.rarity]}">${gearName(k)}</h3>
     <div class="detail">${gearCard(id, true)}
       <ul><li>레벨 <b>${g.level}</b> / ${GEAR.maxLevel}</li><li>보유 효과 ${stat} <b>+${owned}%</b></li><li>장착 효과 ${stat} <b>+${equip}%</b></li><li>중복 보유 <b>${g.copies}</b>개</li></ul>
     </div>
@@ -610,9 +631,9 @@ function maybeShowIdle(): void {
   if (!r) return;
   pendingIdle = r;
   store.state.lastSeen = Date.now(); // consume the absence so it can't be granted twice
-  openModal(`<h3>방치 보상</h3>
+  openModal(`<svg class="pop-mark" viewBox="0 0 24 24"><path d="M12 2.5l8.2 4.75v9.5L12 21.5l-8.2-4.75v-9.5z" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M8.5 15.5l7-7-1 5.2z" fill="currentColor"/></svg><h3>방치 보상</h3>
     <p class="idle-time">${fmtDuration(r.seconds)} 동안 뚜비가 사냥했어요</p>
-    <div class="idle-rw"><span>🪙 ${r.gold.format()}</span><span>💎 ${r.gems}</span></div>
+    <div class="idle-rw"><span>${coin()} ${r.gold.format()}</span><span>${gemIc()} ${r.gems}</span></div>
     <small class="hint">최대 12시간까지 쌓여요</small>
     <button class="buy wide gold" data-action="claim">받기</button>`);
 }
