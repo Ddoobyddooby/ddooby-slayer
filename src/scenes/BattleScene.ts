@@ -26,7 +26,6 @@ export const VIEW_H = 600;
 const GROUND_Y = 500;
 const HERO_X = VIEW_W / 2; // centre: enemies come from both sides
 const HERO_SCALE = 1.55;
-const BOSS_SCALE = 2.4;
 const ENGAGE_GAP = 104;
 const MOB_SPACING = 60;
 const RUN_SPEED = 280; // px/s world scroll while no enemy is engaged
@@ -515,10 +514,11 @@ export class BattleScene extends Phaser.Scene {
       facing: side > 0 ? -1 : 1,
       weapon: boss ? 'kanabo' : weapon,
       head: boss ? 'horns' : head,
-      thickness: boss ? 6 : 5,
+      thickness: 5,
       glow: 0xffffff,
+      ...(boss ? { cape: 0xf2c230 } : {}),
     });
-    const scale = boss ? BOSS_SCALE : 1.15 + this.rng() * 0.16;
+    const scale = 1.15 + this.rng() * 0.16;
     const root = stick.root.setScale(scale).setDepth(10 - slot);
     stick.mode = 'run';
     const hpBar = this.add.graphics();
@@ -577,7 +577,7 @@ export class BattleScene extends Phaser.Scene {
   }
 
   private stopX(e: Enemy): number {
-    return HERO_X + e.side * (ENGAGE_GAP + e.slot * MOB_SPACING + (e.boss ? 60 : 0));
+    return HERO_X + e.side * (ENGAGE_GAP + e.slot * MOB_SPACING);
   }
 
   private engaged(e: Enemy): boolean {
@@ -586,7 +586,7 @@ export class BattleScene extends Phaser.Scene {
 
   /** Close enough for the hero to dash out and hit (wider than where enemies stop). */
   private inReach(e: Enemy): boolean {
-    return Math.abs(e.root.x - HERO_X) <= ENGAGE_GAP + DASH_REACH + (e.boss ? 60 : 0);
+    return Math.abs(e.root.x - HERO_X) <= ENGAGE_GAP + DASH_REACH;
   }
 
   private chest(e: Enemy): { x: number; y: number } {
@@ -663,9 +663,8 @@ export class BattleScene extends Phaser.Scene {
     const snap = e.stick.ragdollSnapshot();
     e.stick.destroy();
     const m = e.launch ?? { vx: 1, vy: 1 };
-    const weight = e.boss ? 0.7 : 1;
-    const vx = e.side * Phaser.Math.Between(260, 420) * m.vx * weight;
-    const vy = -Phaser.Math.Between(560, 780) * m.vy * weight;
+    const vx = e.side * Phaser.Math.Between(260, 420) * m.vx;
+    const vy = -Phaser.Math.Between(560, 780) * m.vy;
     const spin = e.side * Phaser.Math.FloatBetween(5, 11);
     const cam = this.cameras.main.worldView;
     const doll = new Ragdoll(this, snap, vx, vy, spin, GROUND_Y, [cam.x + 8, cam.right - 8], (x, y, speed) => {
@@ -797,7 +796,7 @@ export class BattleScene extends Phaser.Scene {
     const hero = this.hero.root;
     const f: 1 | -1 = t.root.x >= hero.x ? 1 : -1;
     this.hero.setFacing(f);
-    const reach = STRIKE_DIST + (t.boss ? 50 : 0) + (move === 'thrust' ? 22 : move === 'kick' ? -10 : 0);
+    const reach = STRIKE_DIST + (move === 'thrust' ? 22 : move === 'kick' ? -10 : 0);
     const dest = t.root.x - f * reach;
     const dist = Math.abs(dest - hero.x);
     const dashMs = dist < 14 ? 0 : Phaser.Math.Clamp(dist * 0.4, 45, 120) * k;

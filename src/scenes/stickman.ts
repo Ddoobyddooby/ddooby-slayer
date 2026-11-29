@@ -40,6 +40,8 @@ export interface StickStyle {
   thickness?: number;
   /** Swing-trail / blade glow colour. */
   glow?: number;
+  /** Cape colour (the boss's yellow cloak); omitted = no cape. */
+  cape?: number;
 }
 
 const UL = 22; // upper leg
@@ -51,6 +53,7 @@ const HEAD_R = 12.5; // bigger head like the sheets; NECK shrinks so the head ce
 const NECK = 1.5;
 /** Limb/torso thickness multiplier: StickStyle.thickness (5 / 6) x BODY gives the sheets' chunky limbs. */
 const BODY = 1.45;
+const CAPE_N = 8; // cape centre-line segments
 const MUF_N = 7; // muffler centre-line segments
 /** Waist sash colour per head kind. */
 const SASH: Partial<Record<HeadKind, number>> = { hood: 0xff5a5f, mask: 0x55b9ad, jingasa: 0xc98a45, kabuto: 0x8d84c4, horns: 0xff7a50 };
@@ -200,7 +203,7 @@ export class Stickman {
   private fy = 0;
 
   constructor(scene: Phaser.Scene, x: number, y: number, style: StickStyle) {
-    this.style = { thickness: 5, glow: 0x9ad1ff, ...style };
+    this.style = { thickness: 5, glow: 0x9ad1ff, cape: -1, ...style };
     this.root = scene.add.container(x, y);
     this.shadow = scene.add.image(0, 2, 'shadow').setScale(0.75, 0.9);
     this.g = scene.add.graphics();
@@ -506,6 +509,8 @@ export class Stickman {
     seg(back, th, j.sh, j.elB);
     seg(back, th, j.elB, j.hdB);
 
+    if (st.cape >= 0) this.drawCape(g, j, mono, col);
+
     // the hero's broad muffler streams behind the torso
     if (st.head === 'hood') this.drawMuffler(g, j, mono, col);
 
@@ -573,6 +578,45 @@ export class Stickman {
       g.lineStyle(5, 0xff4d58, 1);
       g.lineBetween(cx - nx * h2, cy - ny * h2, cx + nx * h2, cy + ny * h2);
     }
+  }
+
+  /**
+   * Boss cloak: a wide two-tone sheet hanging from the shoulders to the knees, as a triangle
+   * strip along a swaying centre line (CAPE_N + 1 points, 2 triangles each). Streams back at a run.
+   */
+  private drawCape(g: Phaser.GameObjects.Graphics, j: Joints, mono: boolean, col: number): void {
+    const f = this.style.facing;
+    const run = this.mode === 'run' ? 1 : 0;
+    const t = this.clock / 95;
+    const ox = j.sh[0] - f * 2;
+    const oy = j.sh[1] - 2;
+    const len = 58;
+    const pts: number[] = [];
+    for (let i = 0; i <= CAPE_N; i++) {
+      const u = i / CAPE_N;
+      const sway = Math.sin(t - u * 3 + 0.5) * (2 + run * 5) * u;
+      const x = ox - f * ((6 + run * 34) * u + 4 * u * u + sway * 0.4);
+      const y = oy + len * (1 - run * 0.45) * u + sway - run * 10 * u;
+      pts.push(x, y);
+    }
+    const strip = (from: number, to: number, c: number) => {
+      g.fillStyle(c, 1);
+      for (let i = from; i < to; i++) {
+        const [ax, ay, bx, by] = [pts[i * 2], pts[i * 2 + 1], pts[i * 2 + 2], pts[i * 2 + 3]];
+        const dx = bx - ax;
+        const dy = by - ay;
+        const d = Math.hypot(dx, dy) || 1;
+        const nx = -dy / d;
+        const ny = dx / d;
+        const wa = 9 + (i / CAPE_N) * 8;
+        const wb = 9 + ((i + 1) / CAPE_N) * 8;
+        g.fillTriangle(ax + nx * wa, ay + ny * wa, ax - nx * wa, ay - ny * wa, bx + nx * wb, by + ny * wb);
+        g.fillTriangle(ax - nx * wa, ay - ny * wa, bx - nx * wb, by - ny * wb, bx + nx * wb, by + ny * wb);
+      }
+    };
+    const cape = this.style.cape;
+    strip(0, CAPE_N, mono ? col : cape);
+    if (!mono) strip(CAPE_N - 3, CAPE_N, 0xb8861b);
   }
 
   /**
