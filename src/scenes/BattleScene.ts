@@ -15,7 +15,8 @@ import {
 } from '../core/dungeon';
 import { rollDaily } from '../core/quests';
 import { store } from '../game/store';
-import { DUNGEON_THEMES, themeFor, type Ambient, type Theme } from './BootScene';
+import { PLACES, placeFor, type Ambient, type Place } from './BootScene';
+import { Backdrop } from './backdrop';
 import { HEAVY_MOVES, HERO_SWINGS, POSES, Stickman, type HeadKind, type HeavyMove, type WeaponKind } from './stickman';
 import { Ragdoll } from './ragdoll';
 import { FxPool } from './fxPool';
@@ -31,7 +32,9 @@ const MOB_SPACING = 60;
 const RUN_SPEED = 280; // px/s world scroll while no enemy is engaged
 const MOB_ATTACK_INTERVAL = 1.4;
 const BOSS_ATTACK_INTERVAL = 1.8;
-const HERO_COLOR = 0x16161d;
+const HERO_COLOR = 0x182236; // deep indigo from the character sheet
+/** Enemy body colours by kind, taken from the enemy sheet. */
+const ENEMY_COLOR = { jingasa: 0x403331, mask: 0x223b40, kabuto: 0x312f47, oni: 0x492e3d } as const;
 const HERO_GLOW = 0xeaf6ff; // pale katana trail
 const RAGE_COLOR = 0x5c0012; // killing intent: blood-dark body
 const RAGE_GLOW = 0xff5a5a;
@@ -110,11 +113,7 @@ interface DmgText {
 }
 
 export class BattleScene extends Phaser.Scene {
-  private sky!: Phaser.GameObjects.Graphics;
-  private hills!: Phaser.GameObjects.TileSprite;
-  private hills2!: Phaser.GameObjects.TileSprite;
-  private ground!: Phaser.GameObjects.TileSprite;
-  private groundLine!: Phaser.GameObjects.Graphics;
+  private backdrop!: Backdrop;
   private hero!: Stickman;
   private rageAura!: Phaser.GameObjects.Ellipse;
   private sparks!: Phaser.GameObjects.Particles.ParticleEmitter;
@@ -135,10 +134,7 @@ export class BattleScene extends Phaser.Scene {
   private skillCd: Record<SkillId, number> = { slash: 1, whirl: 2, thunder: 3, rage: 4 };
   private rageLeft = 0;
   private paletteKey = '';
-  private theme: Theme = themeFor(1);
-  private orb!: Phaser.GameObjects.Image;
-  private mid!: Phaser.GameObjects.TileSprite;
-  private near!: Phaser.GameObjects.TileSprite;
+  private place: Place = placeFor(1);
   private ambient = new Map<Ambient, Phaser.GameObjects.Particles.ParticleEmitter>();
   private dungeon: DungeonRun | null = null;
   private swingIdx = 0;
@@ -166,15 +162,9 @@ export class BattleScene extends Phaser.Scene {
 
   create(): void {
     this.fx = new FxPool(this);
-    // backdrop, back to front: sky → sun/moon → two mountain ridges → mid silhouettes → near trees → ground
-    this.sky = this.add.graphics();
-    this.orb = this.add.image(0, 0, 'orb');
-    this.hills2 = this.add.tileSprite(0, GROUND_Y - 260, VIEW_W, 200, 'hills').setOrigin(0, 0);
-    this.hills = this.add.tileSprite(0, GROUND_Y - 190, VIEW_W, 200, 'hills').setOrigin(0, 0);
-    this.mid = this.add.tileSprite(0, 0, VIEW_W, 10, 'mid-town').setOrigin(0, 0);
-    this.near = this.add.tileSprite(0, 0, VIEW_W, 10, 'near-pine').setOrigin(0, 0);
-    this.ground = this.add.tileSprite(0, GROUND_Y, VIEW_W, VIEW_H - GROUND_Y, 'ground').setOrigin(0, 0);
-    this.groundLine = this.add.graphics();
+    // backdrop: fixed sky, then far / mid / near / ground strips (the opening place is preloaded by BootScene)
+    this.place = placeFor(stageInfo(store.state.stage).chapter);
+    this.backdrop = new Backdrop(this, this.place, VIEW_W, VIEW_H);
     this.makeAmbient();
     this.applyPalette();
 
@@ -260,31 +250,15 @@ export class BattleScene extends Phaser.Scene {
     const key = this.dungeon ? `d-${this.dungeon.kind}` : `c-${chapter}`;
     if (key === this.paletteKey) return;
     this.paletteKey = key;
-    const th = (this.theme = this.dungeon ? DUNGEON_THEMES[this.dungeon.kind] : themeFor(chapter));
-    const [top, bottom] = th.sky;
-    const lighten = (c: number, n: number) => Phaser.Display.Color.ValueToColor(c).lighten(n).color;
-    this.sky.clear();
-    this.sky.fillGradientStyle(top, top, bottom, bottom, 1);
-    this.sky.fillRect(0, 0, VIEW_W, GROUND_Y);
-    this.orb.setPosition(th.orb.x, th.orb.y).setScale(th.orb.r / 60).setTint(th.orb.color);
-    this.hills.setTint(th.far);
-    this.hills2.setTint(lighten(th.far, 12));
-    // mid layer: a lighter, smaller copy when it reuses the near bamboo
-    const midScale = th.mid.key === 'near-bamboo' ? 0.7 : 1;
-    const midH = this.textures.getFrame(th.mid.key).height * midScale;
-    this.mid.setTexture(th.mid.key).setTileScale(midScale).setSize(VIEW_W, midH).setY(GROUND_Y - midH + 4).setTint(th.mid.color);
-    const nearH = this.textures.getFrame(th.near.key).height;
-    this.near.setTexture(th.near.key).setSize(VIEW_W, nearH).setY(GROUND_Y - nearH).setTint(th.near.color).setAlpha(0.92);
-    this.ground.setTint(th.ground);
+    const place = (this.place = this.dungeon ? this.dungeon.kind : placeFor(chapter));
+    this.backdrop.show(place);
+    const amb = PLACES[place].ambient;
     for (const [kind, em] of this.ambient) {
-      if (kind === th.ambient.kind) {
-        em.setParticleTint(th.ambient.tint[0]);
+      if (kind === amb.kind) {
+        em.setParticleTint(amb.tint).setAlpha(amb.alpha).setBlendMode(amb.add ? Phaser.BlendModes.ADD : Phaser.BlendModes.NORMAL);
         em.start();
       } else em.stop();
     }
-    this.groundLine.clear();
-    this.groundLine.fillStyle(Phaser.Display.Color.ValueToColor(th.ground).darken(30).color, 1);
-    this.groundLine.fillRect(0, GROUND_Y - 2, VIEW_W, 4);
   }
 
   /**
@@ -528,14 +502,13 @@ export class BattleScene extends Phaser.Scene {
 
   private spawnEnemy(boss: boolean, slot: number, side: 1 | -1 = 1): void {
     const nums = this.enemyNumbers(boss);
-    const base = this.theme.mob;
-    const color = boss ? Phaser.Display.Color.ValueToColor(base).darken(20).color : base;
     // enemy clan: straw-hat spearmen, masked ninja with kunai, helmeted samurai; the boss is a club-wielding oni
     const kinds: [HeadKind, WeaponKind][] =
       this.dungeon?.kind === 'gold'
         ? [['mask', 'kunai'], ['mask', 'kunai'], ['jingasa', 'katana']] // vault thieves
         : [['jingasa', 'spear'], ['mask', 'kunai'], ['kabuto', 'katana'], ['jingasa', 'spear'], ['mask', 'katana']];
     const [head, weapon] = kinds[Math.floor(this.rng() * kinds.length)];
+    const color = boss ? ENEMY_COLOR.oni : head === 'kabuto' ? ENEMY_COLOR.kabuto : head === 'mask' ? ENEMY_COLOR.mask : ENEMY_COLOR.jingasa;
     const startX = side > 0 ? VIEW_W + 60 + slot * MOB_SPACING : -60 - slot * MOB_SPACING;
     const stick = new Stickman(this, startX, GROUND_Y, {
       color,
@@ -1237,11 +1210,7 @@ export class BattleScene extends Phaser.Scene {
     }
     if (!anyEngaged && !this.heroDead) {
       const scroll = RUN_SPEED * dt;
-      this.ground.tilePositionX += scroll;
-      this.near.tilePositionX += scroll * 0.8;
-      this.mid.tilePositionX += scroll * 0.45 / (this.mid.tileScaleX || 1);
-      this.hills.tilePositionX += scroll * 0.2;
-      this.hills2.tilePositionX += scroll * 0.08;
+      this.backdrop.scroll(scroll);
     }
     for (const e of alive) {
       const stop = this.stopX(e);
