@@ -12,7 +12,10 @@ import {
   learnSkill,
   levelUpGear,
   mobKilled,
+  canUpgradeAnyGear,
   tickPassive,
+  toggleGearLock,
+  upgradeAllGear,
   upgradeStat,
 } from '../src/core/actions';
 import {
@@ -109,6 +112,106 @@ describe('gear', () => {
     expect(s.gear[id]).toEqual({ level: 2, copies: 1 });
     expect(levelUpGear(s, id)).toBe(false); // needs 2 copies
     expect(drawGear(s, 1, rng)).toBeNull(); // out of gems
+  });
+});
+
+describe('bulk gear upgrade and lock (GEAR-01)', () => {
+  // level L → L+1 costs L copies, so 1→2→3→4 needs 1+2+3 = 6 copies
+  it('levels up repeatedly and spends exactly the copies used', () => {
+    const s = newGame(0);
+    s.gear['weapon:0:0'] = { level: 1, copies: 7 };
+    expect(canUpgradeAnyGear(s)).toBe(true);
+    expect(upgradeAllGear(s)).toEqual({ items: 1, levels: 3 });
+    expect(s.gear['weapon:0:0']).toEqual({ level: 4, copies: 1 });
+    expect(canUpgradeAnyGear(s)).toBe(false);
+  });
+
+  it('skips locked gear and reports 0 when nothing can be upgraded', () => {
+    const s = newGame(0);
+    s.gear['weapon:0:0'] = { level: 1, copies: 5 };
+    s.gear['armor:1:2'] = { level: 1, copies: 1 };
+    expect(toggleGearLock(s, 'weapon:0:0')).toBe(true);
+    expect(upgradeAllGear(s)).toEqual({ items: 1, levels: 1 });
+    expect(s.gear['weapon:0:0']).toMatchObject({ level: 1, copies: 5, locked: true });
+    expect(s.gear['armor:1:2']).toMatchObject({ level: 2, copies: 0 });
+    expect(upgradeAllGear(s)).toEqual({ items: 0, levels: 0 });
+    expect(canUpgradeAnyGear(s)).toBe(false);
+    expect(levelUpGear(s, 'weapon:0:0')).toBe(true); // single upgrade ignores the lock
+  });
+
+  it('stops at the max level and never touches equipment', () => {
+    const s = newGame(0);
+    s.gear['weapon:3:0'] = { level: GEAR.maxLevel - 1, copies: 1000 };
+    s.equipped.weapon = null;
+    const before = 1000 - (GEAR.maxLevel - 1);
+    expect(upgradeAllGear(s)).toEqual({ items: 1, levels: 1 });
+    expect(s.gear['weapon:3:0']).toEqual({ level: GEAR.maxLevel, copies: before });
+    expect(canUpgradeAnyGear(s)).toBe(false);
+    expect(s.equipped.weapon).toBeNull();
+  });
+
+  it('lock toggles back and forth, only for owned gear', () => {
+    const s = newGame(0);
+    s.gear['weapon:0:0'] = { level: 1, copies: 0 };
+    expect(toggleGearLock(s, 'weapon:0:0')).toBe(true);
+    expect(toggleGearLock(s, 'weapon:0:0')).toBe(false);
+    expect(toggleGearLock(s, 'armor:4:3')).toBe(false); // not owned
+    expect(s.gear['armor:4:3']).toBeUndefined();
+  });
+
+  it('old saves without the lock flag load as unlocked; the flag survives a round trip', () => {
+    const old = deserialize('{"gear":{"weapon:0:0":{"level":2,"copies":3}}}');
+    expect(old.gear['weapon:0:0'].locked).toBeUndefined();
+    expect(upgradeAllGear(old)).toEqual({ items: 1, levels: 1 });
+    toggleGearLock(old, 'weapon:0:0');
+    expect(deserialize(serialize(old)).gear['weapon:0:0'].locked).toBe(true);
+  });
+
+  it('corrupt gear entries load repaired and never upgrade for free or hang (GEAR-01 fix1)', () => {
+    const s = deserialize(
+      JSON.stringify({
+        gear: {
+          'weapon:0:0': { level: 1, copies: 1 },
+          'armor:1:2': { level: 1 }, // copies missing
+          'weapon:2:1': { level: -1e20, copies: 1 },
+          'armor:0:1': { level: 1e30, copies: 5 },
+          'weapon:3:0': { level: 2, copies: -4, locked: 'yes' },
+          'armor:3:1': { level: 1, copies: null },
+          'weapon:1:1': 7,
+        },
+      }),
+    );
+    for (const g of Object.values(s.gear)) {
+      expect(Number.isInteger(g.level) && g.level >= 1 && g.level <= GEAR.maxLevel).toBe(true);
+      expect(Number.isInteger(g.copies) && g.copies >= 0).toBe(true);
+    }
+    expect(s.gear['weapon:1:1']).toBeUndefined();
+    expect(s.gear['weapon:3:0'].locked).toBeUndefined();
+    const r = upgradeAllGear(s);
+    expect(r).toEqual({ items: 2, levels: 2 }); // weapon:0:0 and the repaired weapon:2:1 (each pays its own 1 copy)
+    expect(s.gear['weapon:0:0']).toMatchObject({ level: 2, copies: 0 });
+    expect(s.gear['armor:1:2']).toMatchObject({ level: 1, copies: 0 });
+    expect(s.gear['weapon:2:1']).toMatchObject({ level: 2, copies: 0 }); // level repaired to 1, then pays its own copy
+    expect(s.gear['armor:0:1']).toMatchObject({ level: GEAR.maxLevel, copies: 5 }); // huge level clamps to max, no spend
+  });
+});
+
+describe('equipped ids are validated on load (GEAR-01 fix2)', () => {
+  it('drops equips pointing at removed, missing or wrong-slot gear; keeps valid ones', () => {
+    const bad = deserialize(
+      JSON.stringify({ gear: { 'weapon:0:0': 7, 'armor:0:0': null }, equipped: { weapon: 'weapon:0:0', armor: 'armor:0:0' } }),
+    );
+    expect(bad.equipped).toEqual({ weapon: null, armor: null });
+    expect(() => heroStats(bad)).not.toThrow();
+    const ghost = deserialize('{"gear":{},"equipped":{"weapon":"weapon:9:9","armor":"weapon:0:0"}}');
+    expect(ghost.equipped).toEqual({ weapon: null, armor: null });
+    expect(() => heroStats(ghost)).not.toThrow();
+    const wrong = deserialize(
+      '{"gear":{"weapon:0:0":{"level":1,"copies":0},"armor:1:1":{"level":2,"copies":0}},"equipped":{"weapon":"armor:1:1","armor":"armor:1:1"}}',
+    );
+    expect(wrong.equipped).toEqual({ weapon: null, armor: 'armor:1:1' });
+    const ok = deserialize('{"gear":{"weapon:0:0":{"level":1,"copies":0}},"equipped":{"weapon":"weapon:0:0"}}');
+    expect(ok.equipped.weapon).toBe('weapon:0:0');
   });
 });
 

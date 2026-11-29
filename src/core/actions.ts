@@ -86,14 +86,58 @@ export function gearLevelUpCost(level: number): number {
   return level; // copies needed: 1, 2, 3, ...
 }
 
+/** Single rule for "can this piece level up now": valid integer level/copies and enough copies. */
+function canLevelUp(g: { level: number; copies: number } | undefined): boolean {
+  if (!g) return false;
+  if (!Number.isInteger(g.level) || g.level < 1 || g.level >= GEAR.maxLevel) return false;
+  if (!Number.isInteger(g.copies) || g.copies < 0) return false;
+  return g.copies >= gearLevelUpCost(g.level);
+}
+
 export function levelUpGear(s: GameState, id: string): boolean {
   const g = s.gear[id];
-  if (!g || g.level >= GEAR.maxLevel) return false;
+  if (!g || !canLevelUp(g)) return false;
   const cost = gearLevelUpCost(g.level);
-  if (g.copies < cost) return false;
   g.copies -= cost;
   g.level += 1;
   return true;
+}
+
+export function toggleGearLock(s: GameState, id: string): boolean {
+  const g = s.gear[id];
+  if (!g) return false;
+  g.locked = !g.locked;
+  return g.locked;
+}
+
+export function canUpgradeAnyGear(s: GameState): boolean {
+  return Object.values(s.gear).some((g) => !g.locked && canLevelUp(g));
+}
+
+/**
+ * Level up every unlocked piece as far as its own duplicates allow. Each piece only spends its own
+ * copies, so the result doesn't depend on order; we still go rarity/tier high → low so the order is
+ * deterministic and stable. Equipment is never changed here (use equipBest).
+ */
+export function upgradeAllGear(s: GameState): { items: number; levels: number } {
+  let items = 0;
+  let levels = 0;
+  const ids = Object.keys(s.gear).sort((a, b) => {
+    const ka = parseGearId(a);
+    const kb = parseGearId(b);
+    return kb.rarity - ka.rarity || kb.tier - ka.tier || a.localeCompare(b);
+  });
+  for (const id of ids) {
+    if (s.gear[id].locked) continue;
+    let gained = 0;
+    // bounded: a piece can never gain more than maxLevel levels
+    while (gained < GEAR.maxLevel && levelUpGear(s, id)) gained++;
+    if (gained > 0) {
+      items++;
+      levels += gained;
+    }
+  }
+  return { items, levels };
 }
 
 export function equipGear(s: GameState, id: string): boolean {

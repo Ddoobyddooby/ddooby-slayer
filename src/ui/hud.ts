@@ -1,6 +1,7 @@
 import { Big } from '../core/bignum';
 import { GEAR, RARITY_COLORS, RARITY_NAMES, SKILLS, STAGE, STATS, type SkillId, type StatId } from '../core/balance';
 import {
+  canUpgradeAnyGear,
   drawGear,
   grantIdle,
   equipBest,
@@ -8,6 +9,8 @@ import {
   gearLevelUpCost,
   learnSkill,
   levelUpGear,
+  toggleGearLock,
+  upgradeAllGear,
   upgradeStat,
 } from '../core/actions';
 import {
@@ -391,8 +394,13 @@ function gearCard(id: string, compact = false): string {
     ${g ? `<span class="gl">Lv.${g.level}</span>` : ''}
     ${!compact && g ? `<span class="gc ${canLv ? 'up' : ''}">${g.copies}/${gearLevelUpCost(g.level)}</span>` : ''}
     ${eq ? '<span class="geq">E</span>' : ''}
+    ${g?.locked ? `<span class="glk">${sym('i-lock')}</span>` : ''}
   </button>`;
 }
+
+/** Short result line after 일괄 강화; cleared by a timer. */
+let gearNote = '';
+let gearNoteTimer = 0;
 
 function renderGear(): string {
   const s = store.state;
@@ -418,7 +426,7 @@ function renderGear(): string {
       <button class="buy gold ${s.gems >= GEAR.draw10CostGem ? '' : 'off'}" data-action="draw" data-n="10"><span>10회</span><span class="cost">${gemIc()} ${GEAR.draw10CostGem}</span></button>
     </div>
   </div>
-  <div class="gsum"><span>${sym('i-sword2')} 공격력 +${sum('weapon')}%</span><span>${sym('i-armor')} 체력 +${sum('armor')}%</span><button class="mini" data-action="equipbest">최고 장착</button></div>`;
+  <div class="gsum"><span>${sym('i-sword2')} 공격력 +${sum('weapon')}%</span><span>${sym('i-armor')} 체력 +${sum('armor')}%</span><button class="mini ${canUpgradeAnyGear(s) ? '' : 'off'}" data-action="upgradeall">일괄 강화</button><button class="mini" data-action="equipbest">최고 장착</button></div>${gearNote ? `<div class="gnote">${gearNote}</div>` : ''}`;
   if (owned.length === 0) return head + `<p class="empty">아직 장비가 없어요. 보스를 잡고 보석을 모아 소환해 보세요!</p>`;
   return head + `<div class="ggrid">${owned.map((id) => gearCard(id)).join('')}</div>`;
 }
@@ -451,6 +459,20 @@ function onPanelClick(ev: Event): void {
     case 'equipbest':
       equipBest(s);
       break;
+    case 'upgradeall': {
+      if (!canUpgradeAnyGear(s)) {
+        shake(el);
+        break;
+      }
+      const r = upgradeAllGear(s);
+      gearNote = `장비 ${r.items}개 · +${r.levels}레벨`;
+      window.clearTimeout(gearNoteTimer);
+      gearNoteTimer = window.setTimeout(() => {
+        gearNote = '';
+        store.changed();
+      }, 2800);
+      break;
+    }
     case 'qclaim':
       if (claimDaily(s, el.dataset.id!) > 0) pulse(el);
       else shake(el);
@@ -583,6 +605,10 @@ function onModalClick(ev: Event): void {
     case 'gearup':
       if (levelUpGear(s, el.dataset.id!)) showGearDetail(el.dataset.id!);
       break;
+    case 'gearlock':
+      toggleGearLock(s, el.dataset.id!);
+      showGearDetail(el.dataset.id!);
+      break;
     case 'reset':
       store.reset();
       break;
@@ -614,6 +640,7 @@ function showGearDetail(id: string): void {
       <button class="buy ${g.copies >= need && g.level < GEAR.maxLevel ? '' : 'off'}" data-action="gearup" data-id="${id}"><span>강화</span><span class="cost">중복 ${need}개</span></button>
       <button class="buy gold" data-action="equip" data-id="${id}" ${eq ? 'disabled' : ''}><span>${eq ? '장착 중' : '장착'}</span></button>
     </div>
+    <button class="mini lockrow ${g.locked ? 'on' : ''}" data-action="gearlock" data-id="${id}">${sym('i-lock')} ${g.locked ? '잠금 해제' : '잠금'}<small>${g.locked ? '일괄 강화에서 제외 중' : '일괄 강화에서 제외'}</small></button>
     <button class="link" data-action="close">닫기</button>`);
 }
 

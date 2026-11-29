@@ -12,6 +12,7 @@ export interface GearKey {
 export interface OwnedGear {
   level: number; // >= 1
   copies: number; // spare duplicates usable for leveling
+  locked?: boolean; // excluded from bulk upgrade (missing in older saves = unlocked)
 }
 
 /** Lifetime activity counters. Quests measure progress against these. */
@@ -105,9 +106,36 @@ export function serialize(s: GameState): string {
   return JSON.stringify(s);
 }
 
+/**
+ * Repair gear entries from a save instead of dropping them: dropping could remove an equipped item,
+ * while a repaired entry (level clamped to 1..max, bad copies → 0) is harmless and never upgrades for free.
+ * `locked` is kept only when it is literally true.
+ */
+function sanitizeGear(raw: unknown): Record<string, OwnedGear> {
+  const out: Record<string, OwnedGear> = {};
+  if (!raw || typeof raw !== 'object') return out;
+  for (const [id, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (!v || typeof v !== 'object') continue;
+    const g = v as { level?: unknown; copies?: unknown; locked?: unknown };
+    const lv = typeof g.level === 'number' && Number.isFinite(g.level) ? Math.floor(g.level) : 1;
+    const cp = typeof g.copies === 'number' && Number.isFinite(g.copies) && g.copies >= 0 ? Math.floor(g.copies) : 0;
+    const item: OwnedGear = { level: Math.min(GEAR.maxLevel, Math.max(1, lv)), copies: cp };
+    if (g.locked === true) item.locked = true;
+    out[id] = item;
+  }
+  return out;
+}
+
 export function deserialize(raw: string, now = Date.now()): GameState {
   const base = newGame(now);
   const d = JSON.parse(raw) as Partial<GameState> & { gold?: unknown };
+  const gear = sanitizeGear(d.gear);
+  // an equipped id must point at a surviving gear entry of the matching slot, else the slot is empty
+  const equipped = { ...base.equipped };
+  for (const slot of ['weapon', 'armor'] as const) {
+    const id = (d.equipped as Record<string, unknown> | undefined)?.[slot];
+    equipped[slot] = typeof id === 'string' && Object.hasOwn(gear, id) && id.split(':')[0] === slot ? id : null;
+  }
   return {
     ...base,
     ...d,
@@ -115,8 +143,8 @@ export function deserialize(raw: string, now = Date.now()): GameState {
     gold: Big.fromJSON(d.gold),
     statLevels: { ...base.statLevels, ...(d.statLevels ?? {}) },
     skillLevels: { ...base.skillLevels, ...(d.skillLevels ?? {}) },
-    gear: d.gear ?? {},
-    equipped: { ...base.equipped, ...(d.equipped ?? {}) },
+    gear,
+    equipped,
     // saves from before quests existed: seed kills so kill achievements count past play
     counters: { ...base.counters, kills: d.totalKills ?? 0, ...(d.counters ?? {}) },
     daily: d.daily

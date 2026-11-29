@@ -561,6 +561,9 @@ h3 {
 .mini:active {
   transform: translateY(1px);
 }
+.mini.off {
+  opacity: 0.4;
+}
 .link {
   display: block;
   margin: 10px auto 0;
@@ -614,6 +617,16 @@ h3 {
 }
 .gsum .mini {
   margin-left: auto;
+  white-space: nowrap;
+}
+.gsum .mini + .mini {
+  margin-left: 0;
+}
+.gnote {
+  margin: -4px 4px 8px;
+  font-size: 12px;
+  color: var(--accent);
+  text-align: right;
 }
 .ggrid {
   display: grid;
@@ -674,6 +687,17 @@ h3 {
   color: var(--on-accent);
   border-radius: 2px;
   padding: 0 4px;
+}
+.gear .glk {
+  position: absolute;
+  bottom: 15px;
+  right: 4px;
+  line-height: 0;
+  color: var(--dim);
+}
+.gear .glk .sv {
+  width: 12px;
+  height: 12px;
 }
 .gear.r4 {
   animation: legend 2s infinite;
@@ -815,6 +839,28 @@ h3 {
 }
 .mbtns .buy {
   flex: 1;
+}
+.mini.lockrow {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  margin-top: 8px;
+  padding: 8px 10px;
+  font-size: 14px;
+}
+.mini.lockrow .sv {
+  width: 16px;
+  height: 16px;
+}
+.mini.lockrow small {
+  color: var(--dim);
+  font-size: 11px;
+}
+.mini.lockrow.on {
+  border-color: var(--accent);
+  color: var(--accent);
 }
 
 @keyframes pulse {
