@@ -3,11 +3,11 @@
 > 세션 시작 시 **§0을 먼저 읽고** 이어서 진행한다. 세션 종료 시 claude-main이 §0을 갱신한다.
 > 상태: `대기` / `진행` / `리뷰` / `보류` / `완료`. 담당: claude-1, claude-2(구현), codex-main(리뷰), codex-design(시안), 사용자(결정).
 
-## §0 진행 현황 · 다음 작업 (2026-11-27)
+## §0 진행 현황 · 다음 작업 (2026-11-29)
 
-- 커밋: 기준선 `359ef65` → PERF-01 `4c0aeb7` → ART-01b 에셋 `04453b5` → HUD-01b (이 커밋). push는 아직 안 함.
-- 실기기(SM-A166L) 측정, HUD-01b·PERF-01 반영 빌드: 63.0fps, p50 14.4ms / p95 23.3ms / max 26.7ms, 34ms 초과 0개(워밍업 12초 후 8초).
-- 다음: **ART-02** — 수묵 배경 층(ART-01b)과 캐릭터 시트를 게임에 반영. Claude 주간 사용량이 높으니 초기화 후 시작 권장.
+- ART-02 완료: ART-02a `87532c9`(수묵 배경), ART-02b(캐릭터 시트) 커밋. push는 아직 안 함.
+- 사용자 미커밋 변경: 앱 이름 "Ddooby Slayer"(`capacitor.config.ts`, `strings.xml`) — 탭들은 건드리지 않음.
+- 다음: 실기기 설치·프레임 측정(영웅 그리기 명령 63→115로 증가), 이후 백로그 우선순위(SFX-01, PRES-01, BAL-01 등) 사용자 결정.
 
 ## §1 진행 중
 
@@ -23,7 +23,8 @@
 
 | ID | 내용 | 담당(예정) | 상태 | 선행 |
 |---|---|---|---|---|
-| ART-02 | 선택된 시안 반영: 배경 레이어·캐릭터·이펙트를 시안 기준으로 구현 | claude-1(배경·BootScene) / claude-2(캐릭터·이펙트·stickman/BattleScene 스킬부) | 대기 | ART-01 선택 |
+| ART-02a | 수묵 배경 레이어 연결·WebP·장소별 로드/해제·적 고정 색 (`.codex-out/ART-02a-request.md`) | claude-1 → codex-main | 완료 `87532c9` | ART-01b |
+| ART-02b | 캐릭터 시트 모양(두께·눈가리개·머플러·적 장식)·래그돌·진행 바 라벨 (`.codex-out/ART-02b-request.md`) | claude-2 → codex-main | 완료(지적 1 = 사용자 결정으로 종결) | ART-01 |
 | SFX-01 | 효과음 (Web Audio 절차 생성 또는 무료 에셋) | claude-1 | 제안 | — |
 | HUD-01b | B 시안 HUD 구현 + 스킬 아이콘 PNG (`.codex-out/HUD-01b-request.md`) | claude-2 → codex-main | 완료(리뷰 통과) | BASE-01 커밋 |
 | PRES-01 | 환생·영구 재화·유물 루프 (기획부터) | claude-main 기획 → claude-1/2 | 미정 | 사용자 결정 |

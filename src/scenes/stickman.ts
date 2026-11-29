@@ -1,5 +1,5 @@
 import Phaser from 'phaser';
-import type { JointName, RagSnapshot } from './ragdoll';
+import { backTone, type JointName, type RagSnapshot } from './ragdoll';
 
 const GHOST_RING_SIZE = 16;
 const GHOST_RINGS = new WeakMap<
@@ -47,8 +47,13 @@ const LL = 22; // lower leg
 const TORSO = 34;
 const UA = 18; // upper arm
 const LA = 17; // lower arm
-const HEAD_R = 11;
-const NECK = 3;
+const HEAD_R = 12.5; // bigger head like the sheets; NECK shrinks so the head centre (NECK + HEAD_R) stays put
+const NECK = 1.5;
+/** Limb/torso thickness multiplier: StickStyle.thickness (5 / 6) x BODY gives the sheets' chunky limbs. */
+const BODY = 1.45;
+const MUF_N = 7; // muffler centre-line segments
+/** Waist sash colour per head kind. */
+const SASH: Partial<Record<HeadKind, number>> = { hood: 0xff5a5f, mask: 0x55b9ad, jingasa: 0xc98a45, kabuto: 0x8d84c4, horns: 0xff7a50 };
 const HIP_H = UL + LL - 2; // hip height above feet when standing
 const D2R = Math.PI / 180;
 const TRAIL_MS = 130;
@@ -186,6 +191,13 @@ export class Stickman {
   private koSeed = Math.random() * 10;
   /** Local hitstop: while > 0 the rig holds its pose and trembles. */
   private freezeMs = 0;
+  // head-space axes, refreshed each draw (see hX / hY)
+  private hx = 0;
+  private hy = 0;
+  private ux = 0;
+  private uy = -1;
+  private fx = 1;
+  private fy = 0;
 
   constructor(scene: Phaser.Scene, x: number, y: number, style: StickStyle) {
     this.style = { thickness: 5, glow: 0x9ad1ff, ...style };
@@ -283,7 +295,7 @@ export class Stickman {
     return {
       points,
       color: this.tint ?? this.style.color,
-      thickness: this.style.thickness * sc,
+      thickness: this.style.thickness * BODY * sc,
       headR: HEAD_R * sc,
       weapon: this.style.weapon !== 'none',
       depth: this.root.depth,
@@ -436,13 +448,23 @@ export class Stickman {
     const st = this.style;
     const p = this.cur;
     const j = this.joints(p);
-    const th = st.thickness;
-    const flashing = solid !== undefined || this.flashMs > 0;
-    const col = solid ?? (flashing ? this.flashColor : (this.tint ?? st.color));
-    const back = flashing ? col : Phaser.Display.Color.ValueToColor(col).darken(18).color;
+    const th = st.thickness * BODY;
+    const mono = solid !== undefined || this.flashMs > 0; // flash / ghost: whole figure in one colour
+    const col = solid ?? (mono ? this.flashColor : (this.tint ?? st.color));
+    const back = mono ? col : backTone(col);
     g.clear();
     g.y = -HIP_H + p.hipY;
     if (solid !== undefined) g.setAngle(this.g.angle);
+
+    // head axes follow the torso lean: u = up the neck, f = toward facing
+    const f = st.facing;
+    const lr = p.lean * D2R;
+    this.ux = f * Math.sin(lr);
+    this.uy = -Math.cos(lr);
+    this.fx = f * Math.cos(lr);
+    this.fy = Math.sin(lr);
+    this.hx = j.head[0];
+    this.hy = j.head[1];
 
     // swing trail (behind the body)
     if (solid === undefined && this.trail.length > 1) {
@@ -475,127 +497,220 @@ export class Stickman {
       g.fillCircle(a[0], a[1], w / 2);
     };
 
-    // back limbs first (slightly darker = depth)
+    // back limbs first (a tone lighter and greyer = depth)
     dot(back, th, j.hip);
     seg(back, th, j.hip, j.knB);
     seg(back, th, j.knB, j.ftB);
+    dot(back, th * 1.18, j.ftB);
     dot(back, th, j.sh);
     seg(back, th, j.sh, j.elB);
     seg(back, th, j.elB, j.hdB);
 
+    // the hero's broad muffler streams behind the torso
+    if (st.head === 'hood') this.drawMuffler(g, j, mono, col);
+
     // torso + head
-    seg(col, th + 1, j.hip, j.sh);
-    dot(col, th + 1, j.hip);
+    seg(col, th + 2, j.hip, j.sh);
+    dot(col, th + 2, j.hip);
     g.fillStyle(col, 1);
     g.fillCircle(j.head[0], j.head[1], HEAD_R);
-    this.drawHeadgear(g, j, col);
+    if (!mono) this.drawSash(g, j, th);
+    this.drawHeadgear(g, mono, col);
 
     // front leg
     seg(col, th, j.hip, j.knF);
     seg(col, th, j.knF, j.ftF);
+    dot(col, th * 1.18, j.ftF);
 
     // weapon, then the front arm over its grip
-    this.drawWeapon(g, j, flashing ? col : undefined);
+    this.drawWeapon(g, j, mono ? col : undefined);
     seg(col, th, j.sh, j.elF);
     seg(col, th, j.elF, j.hdF);
   }
 
-  private drawHeadgear(g: Phaser.GameObjects.Graphics, j: Joints, col: number): void {
+  /** Point in head space: a = toward facing, b = up the neck. */
+  private hX(a: number, b: number): number {
+    return this.hx + this.fx * a + this.ux * b;
+  }
+  private hY(a: number, b: number): number {
+    return this.hy + this.fy * a + this.uy * b;
+  }
+
+  /** Quad in head space (clockwise a/b pairs), filled with the current fill style. */
+  private hQuad(g: Phaser.GameObjects.Graphics, a0: number, b0: number, a1: number, b1: number, a2: number, b2: number, a3: number, b3: number): void {
+    const x0 = this.hX(a0, b0);
+    const y0 = this.hY(a0, b0);
+    const x2 = this.hX(a2, b2);
+    const y2 = this.hY(a2, b2);
+    g.fillTriangle(x0, y0, this.hX(a1, b1), this.hY(a1, b1), x2, y2);
+    g.fillTriangle(x0, y0, x2, y2, this.hX(a3, b3), this.hY(a3, b3));
+  }
+
+  /** Light eye band across the face with one bright glint. */
+  private eyeBand(g: Phaser.GameObjects.Graphics, color: number): void {
+    const R = HEAD_R;
+    g.fillStyle(color, 1);
+    this.hQuad(g, -R + 0.4, 4.6, R - 0.2, 3, R - 0.2, -2.6, -R + 0.4, -1.4);
+    g.lineStyle(1.7, 0xfff6d8, 1);
+    g.lineBetween(this.hX(3, 1.6), this.hY(3, 1.6), this.hX(7.6, 1.5), this.hY(7.6, 1.5));
+  }
+
+  /** Waist sash (and the hero's neck wrap) in the clan's accent colour. */
+  private drawSash(g: Phaser.GameObjects.Graphics, j: Joints, th: number): void {
+    const tx = (j.sh[0] - j.hip[0]) / TORSO;
+    const ty = (j.sh[1] - j.hip[1]) / TORSO;
+    const nx = -ty;
+    const ny = tx;
+    const half = (th + 2) / 2 + 0.8;
+    const bx = j.hip[0] + tx * 6;
+    const by = j.hip[1] + ty * 6;
+    g.lineStyle(3.6, SASH[this.style.head] ?? 0x55555f, 1);
+    g.lineBetween(bx - nx * half, by - ny * half, bx + nx * half, by + ny * half);
+    if (this.style.head === 'hood') {
+      const cx = j.sh[0] - tx * 2;
+      const cy = j.sh[1] - ty * 2;
+      const h2 = half + 1;
+      g.lineStyle(5, 0xff4d58, 1);
+      g.lineBetween(cx - nx * h2, cy - ny * h2, cx + nx * h2, cy + ny * h2);
+    }
+  }
+
+  /**
+   * Hero muffler: two tapering ribbons (bright on top, dark underneath) built from
+   * a short wavy centre line, drawn as triangle strips. Longer and wavier at a run.
+   */
+  private drawMuffler(g: Phaser.GameObjects.Graphics, j: Joints, mono: boolean, col: number): void {
     const f = this.style.facing;
-    const [hx, hy] = j.head;
-    const tinted = col !== (this.tint ?? this.style.color); // flashing / ghost: draw everything in one colour
-    const eyeSlit = (c: number) => {
-      g.lineStyle(3.2, tinted ? col : c, 1);
-      g.lineBetween(hx - f * 1, hy - 2, hx + f * HEAD_R * 0.92, hy - 2);
-    };
+    const run = this.mode === 'run' ? 1 : 0;
+    const ox = j.sh[0] - f * 1;
+    const oy = j.sh[1] - 4;
+    const t = this.clock / 85;
+    const layers: [number, number, number, number, number][] = [
+      // colour, length, width, y offset, phase
+      [0x8f2433, 40 + run * 22, 9, 4, 1.1],
+      [0xd8303e, 52 + run * 26, 13, 0, 0],
+    ];
+    for (const [c, len, w, dy, ph] of layers) {
+      g.fillStyle(mono ? col : c, 1);
+      const amp = 3 + run * 4;
+      let px = 0;
+      let py = 0;
+      let pw = w;
+      for (let i = 0; i <= MUF_N; i++) {
+        const u = i / MUF_N;
+        const x = ox - f * len * u;
+        const y = oy + dy - len * 0.2 * u + Math.sin(t - u * 3.4 + ph) * amp * u + 6 * u * u;
+        const hw = (w * 0.5) * Math.pow(1 - u, 0.65);
+        if (i > 0) {
+          g.fillTriangle(px, py - pw, px, py + pw, x, y - hw);
+          g.fillTriangle(px, py + pw, x, y + hw, x, y - hw);
+        }
+        px = x;
+        py = y;
+        pw = hw;
+      }
+    }
+  }
+
+  private drawHeadgear(g: Phaser.GameObjects.Graphics, mono: boolean, col: number): void {
+    const R = HEAD_R;
+    const c = (v: number) => (mono ? col : v);
     switch (this.style.head) {
-      case 'hood': {
-        // ninja hood: peak at the back, pale eye slit, long scarf streaming from the neck
-        g.fillStyle(col, 1);
-        g.fillTriangle(hx - f * HEAD_R * 0.2, hy - HEAD_R, hx - f * HEAD_R * 1.7, hy - HEAD_R * 0.2, hx - f * HEAD_R * 0.6, hy + 2);
-        eyeSlit(0xf1f1f1);
-        const red = tinted ? col : 0xd62828;
-        const run = this.mode === 'run' ? 1 : 0.6;
-        const [nx, ny] = j.sh;
-        const wave = Math.sin(this.clock / 65);
-        const wave2 = Math.sin(this.clock / 65 + 1.3);
-        g.lineStyle(5, red, 1);
-        g.lineBetween(nx - f * 2, ny - 4, nx + f * 6, ny - 4); // wrap
-        g.lineStyle(4, red, 1);
-        const t1x = nx - f * 22 * run;
-        const t1y = ny + wave * 5;
-        g.lineBetween(nx, ny - 3, t1x, t1y);
-        g.lineBetween(t1x, t1y, t1x - f * 18 * run, t1y + 3 + wave2 * 6);
-        g.lineStyle(3, red, 1);
-        g.lineBetween(nx, ny - 1, nx - f * 16 * run, ny + 7 - wave2 * 4);
+      case 'hood':
+        // round dark head, pale blue-grey eye band
+        if (!mono) this.eyeBand(g, 0xa9bccb);
         break;
-      }
-      case 'mask': {
-        // enemy ninja: eye slit + short headband knot
-        eyeSlit(0xf1f1f1);
-        g.lineStyle(2.5, tinted ? col : 0x1b1b22, 1);
-        const bx = hx - f * HEAD_R * 0.9;
-        g.lineBetween(bx, hy - 5, bx - f * 9, hy - 9);
-        g.lineBetween(bx, hy - 4, bx - f * 8, hy);
+      case 'mask':
+        if (!mono) this.eyeBand(g, 0x5cc7b9);
         break;
-      }
       case 'jingasa': {
-        // conical straw hat
-        g.fillStyle(tinted ? col : 0xd9b77a, 1);
-        g.fillTriangle(hx - 25, hy - 4, hx + 25, hy - 4, hx, hy - 21);
-        g.lineStyle(1.5, tinted ? col : 0x9c7a3e, 1);
-        g.lineBetween(hx - 25, hy - 4, hx + 25, hy - 4);
+        // wide ochre straw hat with a dark rim; a glint of eye under the shade
+        g.fillStyle(c(0xc9985a), 1);
+        g.fillTriangle(this.hX(-26, 5), this.hY(-26, 5), this.hX(26, 5), this.hY(26, 5), this.hX(0, 22), this.hY(0, 22));
+        g.fillStyle(c(0xdcb273), 1);
+        g.fillTriangle(this.hX(-14, 11), this.hY(-14, 11), this.hX(5, 13), this.hY(5, 13), this.hX(-2, 21), this.hY(-2, 21));
+        g.lineStyle(3, c(0x3b2a22), 1);
+        g.lineBetween(this.hX(-26, 5), this.hY(-26, 5), this.hX(26, 5), this.hY(26, 5));
+        if (!mono) {
+          g.lineStyle(1.8, 0xfff1cc, 1);
+          g.lineBetween(this.hX(4, 0.5), this.hY(4, 0.5), this.hX(8.5, 0.5), this.hY(8.5, 0.5));
+        }
         break;
       }
       case 'kabuto': {
-        // samurai helmet: dome, neck guard, golden crescent crest
-        g.fillStyle(tinted ? col : 0x2b2d42, 1);
-        g.fillEllipse(hx, hy - 4, 27, 17);
-        g.fillTriangle(hx - f * 4, hy - 4, hx - f * 18, hy + 6, hx - f * 2, hy + 6);
-        g.lineStyle(2.6, tinted ? col : 0xe0b53a, 1);
-        g.lineBetween(hx, hy - 11, hx - 10, hy - 26);
-        g.lineBetween(hx, hy - 11, hx + 10, hy - 26);
-        eyeSlit(0xffffff);
+        // indigo helmet with a flared neck guard and a golden crescent crest
+        g.fillStyle(c(0x3e3c5c), 1);
+        g.fillTriangle(this.hX(-6, 2), this.hY(-6, 2), this.hX(-19, -7), this.hY(-19, -7), this.hX(-4, -4), this.hY(-4, -4));
+        g.fillStyle(c(0x56547c), 1);
+        g.fillEllipse(this.hX(0, 5), this.hY(0, 5), R * 2.35, 20);
+        g.lineStyle(3, c(0x3e3c5c), 1);
+        g.lineBetween(this.hX(-15, 0), this.hY(-15, 0), this.hX(15, 0), this.hY(15, 0));
+        if (!mono) this.eyeBand(g, 0xb6a8e0);
+        g.lineStyle(3.2, c(0xe0b53a), 1);
+        const px = [-12, -6.5, 0, 6.5, 12];
+        const pb = [23, 16, 12.5, 16, 23];
+        for (let i = 1; i < 5; i++) g.lineBetween(this.hX(px[i - 1], pb[i - 1]), this.hY(px[i - 1], pb[i - 1]), this.hX(px[i], pb[i]), this.hY(px[i], pb[i]));
+        break;
+      }
+      case 'horns': {
+        // oni: tall cream horns, orange eye band
+        g.fillStyle(c(0xe9c590), 1);
+        g.fillTriangle(this.hX(-9, 7), this.hY(-9, 7), this.hX(-2, 10), this.hY(-2, 10), this.hX(-14, 29), this.hY(-14, 29));
+        g.fillTriangle(this.hX(9, 7), this.hY(9, 7), this.hX(2, 10), this.hY(2, 10), this.hX(15, 28), this.hY(15, 28));
+        if (!mono) this.eyeBand(g, 0xff8a5c);
         break;
       }
       case 'scarf': {
         // headband + two tails streaming behind
-        const red = col !== (this.tint ?? this.style.color) ? col : 0xe63946;
-        g.lineStyle(4, red, 1);
-        g.lineBetween(hx - HEAD_R * 0.95, hy - 3, hx + HEAD_R * 0.95, hy - 3);
+        const red = c(0xe63946);
         const run = this.mode === 'run' ? 1 : 0.55;
-        const bx = hx - f * HEAD_R * 0.9;
         const wave = Math.sin(this.clock / 70);
+        g.lineStyle(4, red, 1);
+        g.lineBetween(this.hX(-R, 2), this.hY(-R, 2), this.hX(R, 2), this.hY(R, 2));
         g.lineStyle(3.5, red, 1);
-        g.lineBetween(bx, hy - 3, bx - f * 22 * run, hy - 2 + wave * 5);
-        g.lineBetween(bx, hy - 2, bx - f * 17 * run, hy + 5 - wave * 4);
+        g.lineBetween(this.hX(-R, 2), this.hY(-R, 2), this.hX(-R - 22 * run, 2 + wave * 5), this.hY(-R - 22 * run, 2 + wave * 5));
+        g.lineBetween(this.hX(-R, 1), this.hY(-R, 1), this.hX(-R - 17 * run, -5 - wave * 4), this.hY(-R - 17 * run, -5 - wave * 4));
         break;
       }
       case 'spiky': {
         g.fillStyle(col, 1);
         for (const a of [-40, 0, 40]) {
           const r = (a - 90) * D2R;
-          const cx = hx + Math.cos(r) * HEAD_R;
-          const cy = hy + Math.sin(r) * HEAD_R;
-          const tx = hx + Math.cos(r) * (HEAD_R + 8);
-          const ty = hy + Math.sin(r) * (HEAD_R + 8);
+          const cx = this.hx + Math.cos(r) * R;
+          const cy = this.hy + Math.sin(r) * R;
+          const tx = this.hx + Math.cos(r) * (R + 8);
+          const ty = this.hy + Math.sin(r) * (R + 8);
           const px = -Math.sin(r) * 4;
           const py = Math.cos(r) * 4;
           g.fillTriangle(cx + px, cy + py, cx - px, cy - py, tx, ty);
         }
         break;
       }
-      case 'horns': {
-        g.fillStyle(0xf1e3c8, 1);
-        g.fillTriangle(hx - 8, hy - 6, hx - 2, hy - 9, hx - 14, hy - 24);
-        g.fillTriangle(hx + 8, hy - 6, hx + 2, hy - 9, hx + 14, hy - 24);
-        // glowing eye
-        g.fillStyle(0xff2d2d, 1);
-        g.fillCircle(hx + f * 5, hy - 1, 2.6);
-        break;
-      }
       default:
         break;
+    }
+  }
+
+  /** Long curved blade as a filled strip: dark outline, pale steel, tapering to a point. */
+  private drawBlade(g: Phaser.GameObjects.Graphics, gx: number, gy: number, tx: number, ty: number, px: number, py: number, w: number, curve: number, override?: number): void {
+    const n = 5;
+    for (const pass of [0, 1]) {
+      const half = (pass === 0 ? w + 2.4 : w) / 2;
+      g.fillStyle(pass === 0 ? (override ?? 0x2d3a44) : (override ?? 0xe8f0f4), 1);
+      let ax = gx;
+      let ay = gy;
+      let aw = half;
+      for (let i = 1; i <= n; i++) {
+        const t = i / n;
+        const x = gx + (tx - gx) * t + px * curve * t * t;
+        const y = gy + (ty - gy) * t + py * curve * t * t;
+        const bw = i === n ? 0.15 : half * (1 - 0.4 * t);
+        g.fillTriangle(ax + px * aw, ay + py * aw, ax - px * aw, ay - py * aw, x + px * bw, y + py * bw);
+        g.fillTriangle(ax - px * aw, ay - py * aw, x - px * bw, y - py * bw, x + px * bw, y + py * bw);
+        ax = x;
+        ay = y;
+        aw = bw;
+      }
     }
   }
 
@@ -613,45 +728,58 @@ export class Stickman {
     switch (st.weapon) {
       case 'sword':
       case 'katana': {
-        // katana: wrapped grip, round tsuba, long pale blade (the hero's glows)
+        // katana: dark wrapped grip, gold tsuba, long curved pale blade (the hero's glows)
         const gx = bx + (tx - bx) * 0.2;
         const gy = by + (ty - by) * 0.2;
-        if (st.weapon === 'sword') {
-          g.lineStyle(9, override ?? st.glow, 0.35);
+        const hero = st.weapon === 'sword';
+        if (hero) {
+          g.lineStyle(7, override ?? st.glow, 0.2);
           g.lineBetween(gx, gy, tx, ty);
         }
-        g.lineStyle(st.weapon === 'sword' ? 4 : 3, override ?? 0xf4f8ff, 1);
-        g.lineBetween(gx, gy, tx, ty);
-        g.lineStyle(4, override ?? 0x2b2d42, 1);
-        g.lineBetween(bx - (tx - bx) * 0.08, by - (ty - by) * 0.08, gx, gy);
-        g.fillStyle(override ?? 0xc9a227, 1);
-        g.fillCircle(gx, gy, 3.6);
+        g.lineStyle(4.6, override ?? 0x45352f, 1);
+        g.lineBetween(bx - (tx - bx) * 0.1, by - (ty - by) * 0.1, gx, gy);
+        this.drawBlade(g, gx, gy, tx, ty, px, py, hero ? 3.2 : 2.6, hero ? 6 : 5, override);
+        g.lineStyle(3.4, override ?? 0xd9a441, 1);
+        g.lineBetween(gx - px * 4.6, gy - py * 4.6, gx + px * 4.6, gy + py * 4.6);
         break;
       }
       case 'kunai': {
+        // short leaf blade with a teal ring on the pommel
         const ux = (tx - bx) / 22;
         const uy = (ty - by) / 22;
-        g.lineStyle(3, override ?? 0x2b2d42, 1);
+        g.lineStyle(3.4, override ?? 0x2b2d42, 1);
         g.lineBetween(bx - ux * 6, by - uy * 6, bx + ux * 6, by + uy * 6);
-        g.lineStyle(2, override ?? 0x2b2d42, 1);
-        g.strokeCircle(bx - ux * 9, by - uy * 9, 3);
-        g.fillStyle(override ?? 0xcfd8e3, 1);
-        g.fillTriangle(tx, ty, bx + ux * 6 + px * 5, by + uy * 6 + py * 5, bx + ux * 6 - px * 5, by + uy * 6 - py * 5);
+        g.lineStyle(2.2, override ?? 0x5cc7b9, 1);
+        g.strokeCircle(bx - ux * 9.5, by - uy * 9.5, 3.2);
+        const mx = bx + ux * 13;
+        const my = by + uy * 13;
+        const sx = bx + ux * 6;
+        const sy = by + uy * 6;
+        g.fillStyle(override ?? 0x2d3a44, 1);
+        g.fillTriangle(tx + ux * 3, ty + uy * 3, mx + px * 7.4, my + py * 7.4, sx, sy);
+        g.fillTriangle(tx + ux * 3, ty + uy * 3, mx - px * 7.4, my - py * 7.4, sx, sy);
+        g.fillStyle(override ?? 0xc5d6dc, 1);
+        g.fillTriangle(tx, ty, mx + px * 5, my + py * 5, sx + ux, sy + uy);
+        g.fillTriangle(tx, ty, mx - px * 5, my - py * 5, sx + ux, sy + uy);
         break;
       }
       case 'kanabo': {
-        // oni's iron club: thick, studded
-        g.lineStyle(4, override ?? 0x3a2a1a, 1);
-        g.lineBetween(bx, by, bx + (tx - bx) * 0.3, by + (ty - by) * 0.3);
-        g.lineStyle(11, override ?? 0x4a4e5a, 1);
-        g.lineBetween(bx + (tx - bx) * 0.3, by + (ty - by) * 0.3, tx, ty);
-        g.fillStyle(override ?? 0xa7adb8, 1);
+        // oni's iron club: dark spiked head, brass studs, wooden grip
+        g.lineStyle(4.4, override ?? 0x8a6a4a, 1);
+        g.lineBetween(bx, by, bx + (tx - bx) * 0.32, by + (ty - by) * 0.32);
+        g.lineStyle(13, override ?? 0x2c2f3f, 1);
+        g.lineBetween(bx + (tx - bx) * 0.32, by + (ty - by) * 0.32, tx, ty);
+        g.fillStyle(override ?? 0xb5b9c4, 1);
         for (let i = 0; i < 4; i++) {
-          const t = 0.42 + i * 0.17;
+          const t = 0.45 + i * 0.16;
           const sx = bx + (tx - bx) * t;
           const sy = by + (ty - by) * t;
-          g.fillCircle(sx + px * 6, sy + py * 6, 2.4);
-          g.fillCircle(sx - px * 6, sy - py * 6, 2.4);
+          g.fillTriangle(sx + px * 5.5 - (tx - bx) * 0.03, sy + py * 5.5 - (ty - by) * 0.03, sx + px * 5.5 + (tx - bx) * 0.03, sy + py * 5.5 + (ty - by) * 0.03, sx + px * 11, sy + py * 11);
+        }
+        g.fillStyle(override ?? 0xe0a35e, 1);
+        for (let i = 0; i < 4; i++) {
+          const t = 0.45 + i * 0.16;
+          g.fillCircle(bx + (tx - bx) * t, by + (ty - by) * t, 2.3);
         }
         break;
       }
@@ -662,12 +790,15 @@ export class Stickman {
         g.fillCircle(tx, ty, 7);
         break;
       case 'spear': {
-        g.lineStyle(3, override ?? 0x8d6e63, 1);
-        g.lineBetween(bx, by, tx, ty);
+        // long wooden shaft (sticks out behind the hand), pale leaf head with a dark edge
         const ux = (tx - bx) / 62;
         const uy = (ty - by) / 62;
-        g.fillStyle(override ?? 0xdfe6ee, 1);
-        g.fillTriangle(tx + ux * 14, ty + uy * 14, tx + px * 5, ty + py * 5, tx - px * 5, ty - py * 5);
+        g.lineStyle(4.4, override ?? 0x7a5a3a, 1);
+        g.lineBetween(bx - ux * 16, by - uy * 16, tx, ty);
+        g.fillStyle(override ?? 0x2d3a44, 1);
+        g.fillTriangle(tx + ux * 18, ty + uy * 18, tx + px * 6.4, ty + py * 6.4, tx - px * 6.4, ty - py * 6.4);
+        g.fillStyle(override ?? 0xc5d6dc, 1);
+        g.fillTriangle(tx + ux * 15, ty + uy * 15, tx + px * 4.2, ty + py * 4.2, tx - px * 4.2, ty - py * 4.2);
         break;
       }
       case 'axe': {

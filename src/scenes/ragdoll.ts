@@ -30,6 +30,18 @@ const BONES: [JointName, JointName, boolean][] = [
   ['hip', 'head', false], // brace: keeps the neck from snapping backwards
 ];
 
+/** A tone lighter and greyer than `color`: the far arm and leg, for depth. */
+export function backTone(color: number): number {
+  const r = (color >> 16) & 255;
+  const g = (color >> 8) & 255;
+  const b = color & 255;
+  const grey = (r + g + b) / 3 + 38;
+  const m = (v: number) => Math.min(255, Math.round(v + (grey - v) * 0.45));
+  return (m(r) << 16) | (m(g) << 8) | m(b);
+}
+
+const BACK_BONES = new Set(['elB', 'hdB', 'knB', 'ftB']);
+
 const GRAVITY = 2100; // px/s²
 const STEP = 1 / 120; // fixed physics step for stability
 const ITER = 4;
@@ -162,16 +174,23 @@ export class Ragdoll {
       g.lineStyle(Math.max(2, s.thickness * 0.6), 0x55555f, 1);
       g.lineBetween(p.hdF.x, p.hdF.y, p.wTip.x, p.wTip.y);
     }
-    g.lineStyle(s.thickness, s.color, 1);
-    g.fillStyle(s.color, 1);
-    for (const [a, b, visible] of BONES) {
-      if (!visible || b === 'wTip' || b === 'head') continue;
-      g.lineBetween(p[a].x, p[a].y, p[b].x, p[b].y);
-      g.fillCircle(p[b].x, p[b].y, s.thickness / 2);
+    // far limbs first in the lighter tone, then the body and near limbs
+    for (const pass of [0, 1]) {
+      const c = pass === 0 ? backTone(s.color) : s.color;
+      g.lineStyle(s.thickness, c, 1);
+      g.fillStyle(c, 1);
+      for (const [a, b, visible] of BONES) {
+        if (!visible || b === 'wTip' || b === 'head' || BACK_BONES.has(b) !== (pass === 0)) continue;
+        g.lineBetween(p[a].x, p[a].y, p[b].x, p[b].y);
+        g.fillCircle(p[b].x, p[b].y, s.thickness / 2);
+      }
     }
+    g.lineStyle(s.thickness + 2, s.color, 1);
+    g.lineBetween(p.hip.x, p.hip.y, p.sh.x, p.sh.y);
+    g.lineStyle(s.thickness, s.color, 1);
     g.lineBetween(p.sh.x, p.sh.y, p.head.x, p.head.y);
-    g.fillCircle(p.hip.x, p.hip.y, s.thickness / 2);
-    g.fillCircle(p.sh.x, p.sh.y, s.thickness / 2);
+    g.fillCircle(p.hip.x, p.hip.y, s.thickness / 2 + 1);
+    g.fillCircle(p.sh.x, p.sh.y, s.thickness / 2 + 1);
     g.fillCircle(p.head.x, p.head.y, s.headR);
   }
 

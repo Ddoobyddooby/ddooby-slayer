@@ -218,11 +218,16 @@ h3 {
   position: relative;
   z-index: 1;
   display: block;
+  width: fit-content;
+  margin: 0 auto;
+  padding: 0 8px;
   text-align: center;
   font-size: 11px;
   line-height: 14px;
   color: var(--paper);
-  text-shadow: 0 0 2px rgb(41 39 44 / 0.7);
+  /* 라벨 뒤는 단색: 눈금선과 겹쳐 읽기 어려운 문제 */
+  background: rgb(41 39 44 / 0.86);
+  border-radius: 7px;
   font-variant-numeric: tabular-nums;
 }
 #boss-btn {
