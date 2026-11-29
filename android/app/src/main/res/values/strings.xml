@@ -1,7 +1,7 @@
 <?xml version='1.0' encoding='utf-8'?>
 <resources>
-    <string name="app_name">ddooby-slayer</string>
-    <string name="title_activity_main">ddooby-slayer</string>
+    <string name="app_name">Ddooby Slayer</string>
+    <string name="title_activity_main">@string/app_name</string>
     <string name="package_name">com.ddooby.slayer</string>
     <string name="custom_url_scheme">com.ddooby.slayer</string>
 </resources>
