@@ -5,9 +5,10 @@
 
 ## §0 진행 현황 · 다음 작업 (2026-11-29)
 
-- ART-02 완료: ART-02a `87532c9`(수묵 배경), ART-02b(캐릭터 시트) 커밋. push는 아직 안 함.
-- 사용자 미커밋 변경: 앱 이름 "Ddooby Slayer"(`capacitor.config.ts`, `strings.xml`) — 탭들은 건드리지 않음.
-- 다음: 실기기 설치·프레임 측정(영웅 그리기 명령 63→115로 증가), 이후 백로그 우선순위(SFX-01, PRES-01, BAL-01 등) 사용자 결정.
+- push 완료: `2b001c5`까지(ART-02a·02b, 앱 이름 "Ddooby Slayer").
+- 실기기(ART-02): 20초×2 측정 75~76fps, 34ms 초과 0. 앱 시작 직후 첫 측정에서 1회 끊김 몰림(9프레임, 원인 미확인 — 첫 그리기 준비 추정).
+- AWAKE-01 완료: 포그라운드 동안 화면 꺼짐 방지(`FLAG_KEEP_SCREEN_ON`), 실기기 확인 + 리뷰 통과.
+- 다음: 백로그 우선순위(SFX-01, PRES-01, BAL-01 등) 사용자 결정.
 
 ## §1 진행 중
 
@@ -17,6 +18,7 @@
 | ART-01 | 닌자·어쌔신 아트 시안: 스타일 2안, 챕터 배경 5, 캐릭터 시트, 스킬 이펙트 4, (선택) 아이콘 | codex-design → 사용자 | 완료(B·캐릭터 확정) | — | `.codex-out/ART-01-image.md` + `assets/concept-src/ART-01/`, 사용자 선택 |
 | HUD-01a | 하단 HUD 닌자 테마 시안 2안 + 스타일 가이드 (`.codex-out/HUD-01-request.md`) | codex-design → 사용자 | 완료(B 선택) | ART-01 | `.codex-out/HUD-01-image.md`, 사용자 선택 |
 | ART-01b | 수묵화 배경 층 분리(sky/far/mid/near/ground) × 챕터 5 + 던전 2 (`.codex-out/ART-01b-request.md`) | codex-design | 완료 `04453b5` | ART-01 | `.codex-out/ART-01b-image.md`, 가로 반복 이음새 확인 |
+| AWAKE-01 | 포그라운드 동안 화면 꺼짐 방지 (`.codex-out/AWAKE-01-request.md`) | claude-1 → codex-main | 완료 | — | 실기기 dumpsys 증거, 백그라운드 시 해제 |
 | DOC-01 | 협업 문서 정비: AGENTS, CLAUDE(작업 흐름 포함), SPEC, TASKS, DESIGN | claude-main + 사용자 | 진행 | — | 사용자 확인 |
 
 ## §2 백로그 (우선순위는 사용자 결정)
