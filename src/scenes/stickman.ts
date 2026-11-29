@@ -616,7 +616,7 @@ export class Stickman {
     };
     const cape = this.style.cape;
     strip(0, CAPE_N, mono ? col : cape);
-    if (!mono) strip(CAPE_N - 3, CAPE_N, 0xb8861b);
+    if (!mono) strip(CAPE_N - 3, CAPE_N, ((((cape >> 16) & 255) * 0.68) << 16) | ((((cape >> 8) & 255) * 0.68) << 8) | ((cape & 255) * 0.68));
   }
 
   /**
