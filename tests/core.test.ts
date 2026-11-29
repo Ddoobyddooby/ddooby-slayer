@@ -121,6 +121,32 @@ describe('stages', () => {
     expect(stageInfo(5).bossHp.ratio(stageInfo(5).mobHp)).toBeCloseTo(STAGE.bossHpMul);
   });
 
+  it('BAL-02: 24 mobs per stage; boss HP/gold, offline gold/min and passive gold/s match the 16-mob tuning', () => {
+    expect(STAGE.mobsPerStage).toBe(24);
+    for (const stage of [1, 10, 50, 150]) {
+      const i = stage - 1;
+      const info = stageInfo(stage);
+      expect(info.bossHp.ratio(Big.grow(9, 1.17, i).mul(20))).toBeCloseTo(1, 9);
+      expect(info.goldPerBoss.ratio(Big.grow(1.5, 1.18, i).mul(16))).toBeCloseTo(1, 9);
+      // mob HP is unchanged, so a 24-mob stage has 1.5× the total HP; gold per mob is ×4/3
+      expect(info.mobHp.ratio(Big.grow(9, 1.17, i))).toBeCloseTo(1, 9);
+      expect(info.mobHp.mul(STAGE.mobsPerStage).ratio(Big.grow(9, 1.17, i).mul(16))).toBeCloseTo(1.5, 9);
+      expect(info.goldPerMob.ratio(Big.grow(1.5, 1.18, i))).toBeCloseTo(4 / 3, 9);
+      // per-minute mob gold (offline) and passive gold/s
+      expect(info.goldPerMob.mul(IDLE.killsPerMin).ratio(Big.grow(1.5, 1.18, i).mul(20))).toBeCloseTo(1, 9);
+      expect(info.goldPerMob.mul(IDLE.passiveMobGoldPerSec).ratio(Big.grow(1.5, 1.18, i).mul(0.4))).toBeCloseTo(1, 9);
+    }
+  });
+
+  it('a 16/16 save keeps working under the 24-mob quota', () => {
+    const s = newGame(0);
+    s.stageKills = 16;
+    expect(bossReady(s)).toBe(false);
+    for (let i = 0; i < 8; i++) mobKilled(s);
+    expect(s.stageKills).toBe(24);
+    expect(bossReady(s)).toBe(true);
+  });
+
   it('kill quota → boss → next stage, failure handling', () => {
     const s = newGame(0);
     for (let i = 0; i < STAGE.mobsPerStage; i++) mobKilled(s);

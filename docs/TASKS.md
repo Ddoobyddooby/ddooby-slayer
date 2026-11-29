@@ -5,10 +5,9 @@
 
 ## §0 진행 현황 · 다음 작업 (2026-11-29)
 
-- push 완료: `2b001c5`까지(ART-02a·02b, 앱 이름 "Ddooby Slayer").
-- 실기기(ART-02): 20초×2 측정 75~76fps, 34ms 초과 0. 앱 시작 직후 첫 측정에서 1회 끊김 몰림(9프레임, 원인 미확인 — 첫 그리기 준비 추정).
-- AWAKE-01 완료: 포그라운드 동안 화면 꺼짐 방지(`FLAG_KEEP_SCREEN_ON`), 실기기 확인 + 리뷰 통과.
-- 다음: 백로그 우선순위(SFX-01, PRES-01, BAL-01 등) 사용자 결정.
+- 커밋: BOSS-01 `2417d26`(일반 크기 오니 + 노란 망토), BAL-02(보스까지 24마리, B안). push는 아직 안 함.
+- BAL-02 B안 시뮬(분): 10:8.0 20:16.2 30:24.9 50:40.6 80:67.2 100:92.2 150:237.7 (이전 6.4/14.3/24.2/41.2/69.6/98.4/274.2). 스테이지 10만 +25%(사용자 선택). 부수 효과: 황금 창고 던전 처치당 골드도 ×4/3.
+- 다음: 폰 설치·확인(보스 망토, 24마리 진행, 프레임) → push. 이후 백로그(SFX-01, PRES-01, BAL-01) 사용자 결정.
 
 ## §1 진행 중
 
@@ -19,6 +18,8 @@
 | HUD-01a | 하단 HUD 닌자 테마 시안 2안 + 스타일 가이드 (`.codex-out/HUD-01-request.md`) | codex-design → 사용자 | 완료(B 선택) | ART-01 | `.codex-out/HUD-01-image.md`, 사용자 선택 |
 | ART-01b | 수묵화 배경 층 분리(sky/far/mid/near/ground) × 챕터 5 + 던전 2 (`.codex-out/ART-01b-request.md`) | codex-design | 완료 `04453b5` | ART-01 | `.codex-out/ART-01b-image.md`, 가로 반복 이음새 확인 |
 | AWAKE-01 | 포그라운드 동안 화면 꺼짐 방지 (`.codex-out/AWAKE-01-request.md`) | claude-1 → codex-main | 완료 | — | 실기기 dumpsys 증거, 백그라운드 시 해제 |
+| BOSS-01 | 보스 일반 크기 + 노란 망토 (`.codex-out/BOSS-01-request.md`) | claude-2 → codex-main | 완료 `2417d26` | — | 캡처, 보스 거리 정상 |
+| BAL-02 | 보스까지 24마리, 진행 속도 유지 (`.codex-out/BAL-02-request.md`) | claude-1 → codex-main | 완료(B안) | — | 시뮬 전/후 ±15% |
 | DOC-01 | 협업 문서 정비: AGENTS, CLAUDE(작업 흐름 포함), SPEC, TASKS, DESIGN | claude-main + 사용자 | 진행 | — | 사용자 확인 |
 
 ## §2 백로그 (우선순위는 사용자 결정)

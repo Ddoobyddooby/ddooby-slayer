@@ -42,21 +42,27 @@ export const HERO = {
   multiShotPerLevel: 0.001, // chance of a second hit
 } as const;
 
+/**
+ * BAL-02: 24 mobs per stage (was 16). Mob HP is unchanged; gold per mob is ×1.33 (1.5 → 2.0) because
+ * time per mob is bound by swing + walk time, so 1.5× the mobs means 1.5× the time per stage.
+ * Absolute boss gold (2.0 × 12 = the old 1.5 × 16), offline gold per minute (2.0 × 15 = 1.5 × 20) and
+ * passive gold per second (2.0 × 0.3 = 1.5 × 0.4) are unchanged. Boss HP is unchanged too.
+ */
 export const STAGE = {
   perChapter: 10,
-  mobsPerStage: 16,
+  mobsPerStage: 24,
   /** Mobs that rush in together. More bodies = more for AoE skills to mow down. */
   waveSize: 5,
   mobHpBase: 9,
   mobHpGrowth: 1.17,
   mobAtkBase: 4,
   mobAtkGrowth: 1.13,
-  bossHpMul: 20, // ×mobHp; doubled when mob HP was halved for bigger waves
+  bossHpMul: 20, // ×mobHp
   bossAtkMul: 2.5,
   bossTimeSec: 30,
-  goldBase: 1.5,
+  goldBase: 2.0,
   goldGrowth: 1.18,
-  bossGoldMul: 16,
+  bossGoldMul: 12, // ×goldPerMob
   bossGemReward: 5,
 } as const;
 
@@ -64,10 +70,10 @@ export const IDLE = {
   minSecToShow: 60,
   maxSec: 12 * 3600,
   /** Estimated mob kills per minute used for offline gold. */
-  killsPerMin: 20,
+  killsPerMin: 15, // ×goldPerMob = old 20 × 1.5
   gemsPerHour: 2,
   /** Passive income while playing: mob-gold of the best cleared stage per second. */
-  passiveMobGoldPerSec: 0.4,
+  passiveMobGoldPerSec: 0.3, // ×goldPerMob = old 0.4 × 1.5
 } as const;
 
 export type Rarity = 0 | 1 | 2 | 3 | 4;

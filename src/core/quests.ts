@@ -13,7 +13,7 @@ export interface DailyQuest {
 
 /** Reset every local midnight. Progress = counters now − counters at day start. */
 export const DAILY_QUESTS: readonly DailyQuest[] = [
-  { id: 'd-kill', counter: 'kills', goal: 300, gems: 20, label: '몬스터 300마리 처치' },
+  { id: 'd-kill', counter: 'kills', goal: 450, gems: 20, label: '몬스터 450마리 처치' },
   { id: 'd-boss', counter: 'bossKills', goal: 3, gems: 20, label: '보스 3마리 처치' },
   { id: 'd-up', counter: 'upgrades', goal: 30, gems: 15, label: '스탯 30회 강화' },
   { id: 'd-skill', counter: 'skillUps', goal: 3, gems: 15, label: '스킬 3회 강화' },
@@ -46,7 +46,7 @@ export const ACHIEVEMENTS: readonly Achievement[] = [
   {
     id: 'a-kill',
     metric: 'kills',
-    goal: (t) => Math.round(100 * Math.pow(2, t)),
+    goal: (t) => Math.round(150 * Math.pow(2, t)),
     gems: (t) => 20 + 10 * t,
     label: (g) => `몬스터 ${g.toLocaleString('en-US')}마리 처치`,
   },

@@ -24,7 +24,7 @@ describe('daily quests', () => {
     const s = newGame(DAY1);
     s.counters.kills = 1000; // kills before today don't count
     rollDaily(s, DAY1);
-    for (let i = 0; i < 300; i++) mobKilled(s);
+    for (let i = 0; i < 450; i++) mobKilled(s);
     const kill = dailyViews(s).find((q) => q.id === 'd-kill')!;
     expect(kill.done).toBe(true);
 
@@ -62,15 +62,15 @@ describe('achievements', () => {
   it('climb tiers with growing goals and rewards', () => {
     const s = newGame(DAY1);
     const a = ACHIEVEMENTS.find((x) => x.id === 'a-kill')!;
-    s.counters.kills = 250;
+    s.counters.kills = 350;
     const first = achievementView(s, a);
-    expect(first.goal).toBe(100);
+    expect(first.goal).toBe(150);
     const g1 = claimAchievement(s, 'a-kill');
     const second = achievementView(s, a);
-    expect(second.goal).toBe(200);
+    expect(second.goal).toBe(300);
     const g2 = claimAchievement(s, 'a-kill');
     expect(g2).toBeGreaterThan(g1);
-    expect(achievementView(s, a).done).toBe(false); // 400 > 250
+    expect(achievementView(s, a).done).toBe(false); // 600 > 350
     expect(claimAchievement(s, 'a-kill')).toBe(0);
   });
 
