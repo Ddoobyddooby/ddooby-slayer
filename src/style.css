@@ -12,6 +12,14 @@
   --gold-ink: #8a5a17; /* 전투력 등 금빛 글자 */
   --ico-bg: #e9e1cf;
   --hatch: repeating-linear-gradient(135deg, transparent 0 6px, rgb(41 39 44 / 0.045) 6px 7px);
+  /* HUD-02b · 닌자 소품 */
+  --scroll-bg: #eee6d4; /* 두루마리 종이 */
+  --cap: #2b2326; /* 축 마개 */
+  --axis: linear-gradient(180deg, #4d3b2a 0, #8f7048 20%, #e9d39c 40%, #b99b63 58%, #6b5234 80%, #382a20 100%);
+  --ink: rgb(41 39 44 / 0.8);
+  --tick: rgb(255 246 231 / 0.85); /* 낙관 모서리 먹선(붉은 면 위) */
+  --tick-soft: rgb(255 246 231 / 0.38);
+  --edge: var(--accent-press);
   --serif: 'Noto Serif KR', 'AppleMyungjo', 'Nanum Myeongjo', serif;
   font-family: 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif;
   font-weight: 500;
@@ -206,6 +214,17 @@ h3 {
 .bar.wave i {
   background: var(--dim);
 }
+/* 진행바 끝 표창: 채워진 쪽 끝에 붙고, 0일 때는 바깥으로 잘려 안 보임 */
+.bar.wave i::after {
+  content: '';
+  position: absolute;
+  right: 0;
+  top: 50%;
+  width: 14px;
+  height: 14px;
+  transform: translateY(-50%);
+  background: url('./assets/hud/shuriken.svg') center / contain no-repeat;
+}
 /* 처치 진행 눈금: 8등분 */
 .bar.wave::after {
   content: '';
@@ -231,6 +250,8 @@ h3 {
   font-variant-numeric: tabular-nums;
 }
 #boss-btn {
+  position: relative;
+  box-shadow: inset 0 0 0 1px var(--edge);
   display: none;
   padding: 6px 14px;
   border-radius: 2px;
@@ -326,6 +347,21 @@ h3 {
   background: rgb(246 240 227 / 0.72);
   border-top: 1px solid rgb(41 39 44 / 0.35);
 }
+.skill-slot::after {
+  content: '';
+  position: absolute;
+  inset: 2px;
+  pointer-events: none;
+  background:
+    linear-gradient(var(--ink), var(--ink)) left top / 6px 1.5px no-repeat,
+    linear-gradient(var(--ink), var(--ink)) left top / 1.5px 6px no-repeat,
+    linear-gradient(var(--ink), var(--ink)) right top / 6px 1.5px no-repeat,
+    linear-gradient(var(--ink), var(--ink)) right top / 1.5px 6px no-repeat,
+    linear-gradient(var(--ink), var(--ink)) left bottom / 6px 1.5px no-repeat,
+    linear-gradient(var(--ink), var(--ink)) left bottom / 1.5px 6px no-repeat,
+    linear-gradient(var(--ink), var(--ink)) right bottom / 6px 1.5px no-repeat,
+    linear-gradient(var(--ink), var(--ink)) right bottom / 1.5px 6px no-repeat;
+}
 .skill-slot.locked {
   filter: grayscale(1);
   opacity: 0.7;
@@ -361,6 +397,8 @@ h3 {
 }
 #tabs button.on {
   color: var(--accent);
+  border-radius: 3px 3px 0 0;
+  background: url('./assets/hud/shuriken.svg') right 7px top 5px / 10px 10px no-repeat, #e3d8be;
 }
 #tabs button.on::before {
   content: '';
@@ -384,11 +422,68 @@ h3 {
   border-radius: 50%;
   background: var(--accent);
 }
-#panel {
+/* 두루마리: 상하 축은 프레임에 고정, 종이(#panel)만 스크롤 */
+#panel-frame {
+  position: relative;
   flex: 1;
+  min-height: 0;
+  display: flex;
+  padding: 16px 6px calc(16px + env(safe-area-inset-bottom));
+  background: var(--bg);
+}
+#panel-frame::before,
+#panel-frame::after {
+  content: '';
+  position: absolute;
+  left: 2px;
+  right: 2px;
+  height: 14px;
+  pointer-events: none;
+  z-index: 2;
+  background:
+    linear-gradient(var(--cap), var(--cap)) left / 6px 100% no-repeat,
+    linear-gradient(var(--cap), var(--cap)) right / 6px 100% no-repeat,
+    var(--axis) center / calc(100% - 8px) 10px no-repeat;
+  border-radius: 2px;
+}
+#panel-frame::before {
+  top: 4px;
+}
+#panel-frame::after {
+  bottom: calc(4px + env(safe-area-inset-bottom));
+}
+#panel {
+  position: relative;
+  flex: 1;
+  min-width: 0;
   overflow-y: auto;
-  padding: 10px 12px calc(16px + env(safe-area-inset-bottom));
+  padding: 22px 8px 14px;
+  border-left: 1px solid var(--line);
+  border-right: 1px solid var(--line);
+  background: var(--hatch) 0 0 / 100% 44px no-repeat local, var(--scroll-bg);
   -webkit-overflow-scrolling: touch;
+}
+/* 상단 매듭·쿠나이: 종이와 함께 스크롤되므로 글자를 가리지 않는다 */
+#panel::before,
+#panel::after {
+  content: '';
+  position: absolute;
+  top: 5px;
+  pointer-events: none;
+  background-repeat: no-repeat;
+  background-size: contain;
+}
+#panel::before {
+  left: 10px;
+  width: 22px;
+  height: 14px;
+  background-image: url('./assets/hud/knot.svg');
+}
+#panel::after {
+  right: 10px;
+  width: 16px;
+  height: 16px;
+  background-image: url('./assets/hud/kunai.svg');
 }
 .row-head {
   display: flex;
@@ -499,6 +594,8 @@ h3 {
 }
 .buy {
   --btn-bg: var(--accent);
+  position: relative;
+  box-shadow: inset 0 0 0 1px var(--edge);
   flex: none;
   min-width: 84px;
   padding: 6px 10px;
@@ -512,6 +609,33 @@ h3 {
   line-height: 1.2;
   font-size: 14px;
   font-variant-numeric: tabular-nums;
+}
+/* 낙관: 안쪽 선 + 모서리 먹선(왼위·오른아래) */
+.buy::before,
+#boss-btn::before {
+  content: '';
+  position: absolute;
+  inset: 3px;
+  border: 1px solid var(--tick-soft);
+  pointer-events: none;
+}
+.buy::after,
+#boss-btn::after {
+  content: '';
+  position: absolute;
+  inset: 3px;
+  pointer-events: none;
+  background:
+    linear-gradient(var(--tick), var(--tick)) left top / 7px 2px no-repeat,
+    linear-gradient(var(--tick), var(--tick)) left top / 2px 7px no-repeat,
+    linear-gradient(var(--tick), var(--tick)) right bottom / 7px 2px no-repeat,
+    linear-gradient(var(--tick), var(--tick)) right bottom / 2px 7px no-repeat;
+}
+.buy.off,
+.buy:disabled {
+  --edge: var(--line);
+  --tick: rgb(100 93 86 / 0.5);
+  --tick-soft: rgb(100 93 86 / 0.2);
 }
 .buy .cost {
   display: inline-flex;
@@ -725,22 +849,37 @@ h3 {
   position: relative;
   width: 100%;
   max-width: 360px;
-  background: var(--paper);
   border: 1px solid var(--line);
-  border-top: 3px solid var(--accent);
   border-radius: 2px;
-  padding: 22px 18px 18px;
+  padding: 26px 18px 20px;
   text-align: center;
+  /* 상단 한지 결(넓은 면에만) */
+  background:
+    var(--hatch) 0 0 / 100% 46px no-repeat,
+    var(--paper);
   animation: popin 0.25s ease-out;
 }
-/* 팝업 상단 한지 결: 넓은 면에만, 글자 뒤는 단색 */
+/* 두루마리 상하 축: 카드 바깥으로 마개가 조금 나온다 */
 #modal .card::before {
   content: '';
   position: absolute;
-  inset: 0 0 auto 0;
-  height: 46px;
-  background: var(--hatch);
-  border-bottom: 1px solid var(--line);
+  inset: -7px -4px;
+  pointer-events: none;
+  z-index: 2;
+  background:
+    linear-gradient(var(--cap), var(--cap)) left top / 6px 14px no-repeat,
+    linear-gradient(var(--cap), var(--cap)) right top / 6px 14px no-repeat,
+    linear-gradient(var(--cap), var(--cap)) left bottom / 6px 14px no-repeat,
+    linear-gradient(var(--cap), var(--cap)) right bottom / 6px 14px no-repeat,
+    var(--axis) left 4px top 2px / calc(100% - 8px) 10px no-repeat,
+    var(--axis) left 4px bottom 2px / calc(100% - 8px) 10px no-repeat;
+}
+/* 안쪽 프레임 한 겹 */
+#modal .card::after {
+  content: '';
+  position: absolute;
+  inset: 12px 7px 12px;
+  border: 1px solid var(--line);
   pointer-events: none;
 }
 #modal .card > * {
