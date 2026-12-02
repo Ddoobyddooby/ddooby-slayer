@@ -55,6 +55,8 @@ const HERO_COLOR = 0x182236; // deep indigo from the character sheet
 /** Enemy body colours by kind, taken from the enemy sheet. */
 const ENEMY_COLOR = { jingasa: 0x403331, mask: 0x223b40, kabuto: 0x312f47, oni: 0x492e3d } as const;
 const HERO_GLOW = 0xeaf6ff; // pale katana trail
+const AURA_SCALE = 1.9 * (1.23 / 1.55); // killing-intent flame stamp (128 px frame) around the hero
+const INK = 0x1c1a22; // brush-stroke ink
 const RAGE_COLOR = 0x5c0012; // killing intent: blood-dark body
 const RAGE_GLOW = 0xff5a5a;
 const COMBO_RESET_SEC = 1.6;
@@ -139,7 +141,7 @@ interface DmgText {
 export class BattleScene extends Phaser.Scene {
   private backdrop!: Backdrop;
   private hero!: Stickman;
-  private rageAura!: Phaser.GameObjects.Ellipse;
+  private rageAura!: Phaser.GameObjects.Image;
   private sparks!: Phaser.GameObjects.Particles.ParticleEmitter;
   private coins!: Phaser.GameObjects.Particles.ParticleEmitter;
   private comboBox!: Phaser.GameObjects.Container;
@@ -199,7 +201,7 @@ export class BattleScene extends Phaser.Scene {
     this.makeAmbient();
     this.applyPalette();
 
-    this.rageAura = this.add.ellipse(HERO_X, this.heroFootY - 80 * HK, 160 * HK, 220 * HK, 0xb3001b, 0).setDepth(11);
+    this.rageAura = this.add.image(HERO_X, this.heroFootY - 80 * HK, this.tinted('ink', 'aura', 0xb3001b).key, this.tinted('ink', 'aura', 0xb3001b).frame).setTint(0xb3001b).setScale(AURA_SCALE).setAlpha(0).setDepth(11);
     this.hero = new Stickman(this, HERO_X, GROUND_Y, {
       color: HERO_COLOR,
       facing: 1,
@@ -389,8 +391,66 @@ export class BattleScene extends Phaser.Scene {
     });
   }
 
+  /** Separate RNG for visual variation, so effects never shift the combat rng sequence. */
+  private fxRand(): number {
+    // mulberry32: own state, seeded once, never touches Math.random or this.rng
+    this.fxSeed = (this.fxSeed + 0x6d2b79f5) | 0;
+    let t = this.fxSeed;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  }
+  private fxSeed = (Date.now() ^ 0x9e3779b9) | 0;
+
+  /**
+   * Texture/frame to draw `color` with. WebGL tints the white stamp; the Canvas renderer ignores tints,
+   * so there a pre-coloured copy of the frame is baked once per colour and cached.
+   */
+  private tinted(key: string, frame: string | undefined, color: number): { key: string; frame?: string } {
+    if (this.renderer.type === Phaser.WEBGL) return { key, frame };
+    const name = `${key}-${frame ?? ''}-${color.toString(16)}`;
+    if (!this.textures.exists(name)) {
+      const f = this.textures.getFrame(key, frame);
+      const c = this.textures.createCanvas(name, f.cutWidth, f.cutHeight);
+      if (c) {
+        const ctx = c.getContext();
+        ctx.drawImage(f.source.image as CanvasImageSource, f.cutX, f.cutY, f.cutWidth, f.cutHeight, 0, 0, f.cutWidth, f.cutHeight);
+        ctx.globalCompositeOperation = 'source-in';
+        ctx.fillStyle = `#${color.toString(16).padStart(6, '0')}`;
+        ctx.fillRect(0, 0, f.cutWidth, f.cutHeight);
+        c.refresh();
+      }
+    }
+    return { key: name };
+  }
+
+  /** One ink stamp from the 'ink' atlas: pops in, then fades (pooled). */
+  private inkStamp(x: number, y: number, frame: string, tint: number, o: { s: number; to?: number; a?: number; ang?: number; dur?: number; sy?: number; depth?: number; flip?: boolean }): void {
+    const t = this.tinted('ink', frame, tint);
+    const img = this.fx
+      .acquire(x, y, t.key, t.frame)
+      .setDepth(o.depth ?? 20)
+      .setTint(tint)
+      .setAlpha(o.a ?? 0.9)
+      .setAngle(o.ang ?? 0)
+      .setFlipY(!!o.flip)
+      .setScale(o.s, o.sy ?? o.s);
+    const to = o.to ?? o.s * 1.4;
+    this.tweens.add({
+      targets: img,
+      scaleX: to,
+      scaleY: o.sy !== undefined ? o.sy * (to / o.s) : to,
+      alpha: 0,
+      duration: o.dur ?? 260,
+      ease: 'Quad.Out',
+      onComplete: () => this.fx.release(img),
+    });
+  }
+
   /** Radial streaks + an expanding ring at the impact point. */
   private impactBurst(x: number, y: number, big: boolean, color = 0xffffff): void {
+    // ink splatter under the sparks (hit = small blot, big hit = wide blot)
+    this.inkStamp(x, y, 'splash', INK, { s: big ? 0.7 : 0.45, to: big ? 1.7 : 1.1, a: 0.85, ang: this.fxRand() * 360, dur: big ? 300 : 230 });
     const n = big ? 10 : 6;
     for (let i = 0; i < n; i++) {
       const a = this.rng() * Math.PI * 2;
@@ -431,6 +491,11 @@ export class BattleScene extends Phaser.Scene {
       .setAngle(Phaser.Math.Between(-40, 40) + (this.rng() < 0.5 ? 0 : 180))
       .setTint(color)
       .setScale(0, big ? 1.4 : 1);
+    // brush stroke under the bright edge: thin for a slash, wide with a splash at the end for a heavy blow
+    const rot = cut.rotation;
+    const reach = (big ? 0.9 : 0.62) * 128;
+    this.inkStamp(x, y, 'sweep', INK, { s: big ? 0.95 : 0.6, sy: big ? 0.85 : 0.5, to: big ? 1.1 : 0.7, a: 0.85, ang: cut.angle, dur: big ? 260 : 200, depth: 22, flip: this.fxRand() < 0.5 });
+    if (big) this.inkStamp(x + Math.cos(rot) * reach, y + Math.sin(rot) * reach, 'splash', INK, { s: 0.5, to: 1.2, a: 0.8, ang: this.fxRand() * 360, dur: 280 });
     this.tweens.add({ targets: cut, scaleX: big ? 1.3 : 0.85, duration: 60, ease: 'Expo.Out' });
     this.tweens.add({ targets: cut, scaleY: 0, alpha: 0, delay: 70, duration: 150, onComplete: () => this.fx.release(cut) });
   }
@@ -679,6 +744,16 @@ export class BattleScene extends Phaser.Scene {
     e.stick.flash(0xffffff, 90);
     const c = this.chest(e);
     this.impactBurst(c.x, c.y, true, e.color);
+    // the silhouette dissolves into ink: tinted blots drift out from the body while the ragdoll flies
+    for (let i = 0; i < 3; i++) {
+      this.inkStamp(c.x + (this.fxRand() - 0.5) * 36, c.y + (this.fxRand() - 0.5) * 50, 'splash', i === 0 ? INK : e.color, {
+        s: 0.4 + this.fxRand() * 0.3,
+        to: 1.5 + this.fxRand() * 0.7,
+        a: 0.8,
+        ang: this.fxRand() * 360,
+        dur: 420 + i * 90,
+      });
+    }
     this.tweens.killTweensOf(e.root);
     const hold = e.stick.frozen ? 80 : 0; // let the killing blow land before it flies
     this.time.delayedCall(hold, () => this.toRagdoll(e));
@@ -1047,9 +1122,10 @@ export class BattleScene extends Phaser.Scene {
       store.battle.rageActive = true;
       this.hero.tint = RAGE_COLOR;
       this.hero.setGlow(RAGE_GLOW);
-      this.rageAura.setAlpha(0.22);
+      this.rageAura.setAlpha(0.42);
+      this.inkStamp(this.hero.root.x, this.heroFootY - 118 * HK, 'sweep', 0xc2182b, { s: 0.55, sy: 0.4, to: 0.7, a: 0.9, ang: -12, dur: 380, depth: 24 });
       this.smokePuff(this.hero.root.x, this.heroFootY - 70 * HK, 4, 0x5c0012);
-      this.tweens.add({ targets: this.rageAura, scale: { from: 0.6, to: 1 }, duration: 260, ease: 'Back.Out' });
+      this.tweens.add({ targets: this.rageAura, scale: { from: 0.6 * AURA_SCALE, to: AURA_SCALE }, duration: 260, ease: 'Back.Out' });
       this.cameras.main.flash(120, 255, 80, 80);
       this.impactBurst(this.hero.root.x, this.heroFootY - 90 * HK, true, 0xff3b3b);
       return true;
@@ -1081,6 +1157,11 @@ export class BattleScene extends Phaser.Scene {
           const f = aim(this.hero.root.x, f0);
           const star = this.fx.acquire(this.hero.root.x + 40 * f, y, 'shuriken').setDepth(16).setScale(0.9);
           const hit = new Set<Enemy>();
+          // teal path behind the star: a thin stroke stretched from the throw point to the star
+          const sx0 = star.x;
+          const tt = this.tinted('cut', undefined, 0x2f8f86);
+          const trail = this.fx.acquire(sx0, y, tt.key).setDepth(15).setTint(0x2f8f86).setAlpha(0.7).setScale(0, 0.35);
+          this.tweens.add({ targets: trail, alpha: 0, delay: 380, duration: 160, onComplete: () => this.fx.release(trail) });
           this.tweens.add({ targets: star, angle: f * 1440, duration: 520 });
           this.tweens.add({
             targets: star,
@@ -1088,6 +1169,7 @@ export class BattleScene extends Phaser.Scene {
             duration: 520,
             ease: 'Linear',
             onUpdate: () => {
+              trail.setPosition((sx0 + star.x) / 2, y).setScale(Math.abs(star.x - sx0) / 260, 0.35);
               for (const e of this.aliveEnemies()) {
                 if (!hit.has(e) && Math.abs(e.root.x - star.x) < 34) {
                   hit.add(e);
@@ -1096,7 +1178,9 @@ export class BattleScene extends Phaser.Scene {
                 }
               }
             },
-            onComplete: () => this.fx.release(star),
+            onComplete: () => {
+              this.fx.release(star);
+            },
           });
         });
       });
@@ -1135,6 +1219,7 @@ export class BattleScene extends Phaser.Scene {
           for (const e of pool) {
             const c = this.chest(e);
             this.cutLine(c.x, c.y, false, col.hex);
+            this.inkStamp(c.x, c.y, 'sweep', 0x4a3a78, { s: 0.55, sy: 0.4, to: 0.8, a: 0.8, ang: this.fxRand() * 60 - 30, dur: 220, depth: 22 });
             this.damageEnemy(e, dmg, 'skill', col);
           }
           this.punch(0.015);
@@ -1179,12 +1264,17 @@ export class BattleScene extends Phaser.Scene {
           },
         });
         // the flash line along the path
-        const line = this.add
-          .image((fromX + toX) / 2, this.heroFootY - 78 * HK, 'cut')
-          .setDepth(24)
-          .setScale(0, 1.6);
-        this.tweens.add({ targets: line, scaleX: Math.abs(toX - fromX) / 240, duration: 90, ease: 'Expo.Out' });
-        this.tweens.add({ targets: line, scaleY: 0, alpha: 0, delay: 360, duration: 200, onComplete: () => line.destroy() });
+        const lx = (fromX + toX) / 2;
+        const ly = this.heroFootY - 78 * HK;
+        const full = Math.abs(toX - fromX) / 240;
+        const flash = (tint: number, sy: number, depth: number) => {
+          const line = this.add.image(lx, ly, this.tinted('cut', undefined, tint).key).setDepth(depth).setTint(tint).setScale(0, sy);
+          this.tweens.add({ targets: line, scaleX: full, duration: 90, ease: 'Expo.Out' });
+          this.tweens.add({ targets: line, scaleY: 0, alpha: 0, delay: 360, duration: 200, onComplete: () => line.destroy() });
+        };
+        flash(INK, 3.2, 23); // ink edge
+        flash(0xd9a441, 1.7, 24); // gold body
+        flash(0xffffff, 0.45, 25); // bright core
       });
       // …silence… then every enemy splits at once
       this.time.delayedCall(260 + 90 + 260, () => {
@@ -1389,6 +1479,7 @@ export class BattleScene extends Phaser.Scene {
     }
 
     this.rageAura.setPosition(this.hero.root.x, this.heroFootY - 80 * HK);
+    if (this.rageLeft > 0 && this.rageLeft < (skillDef('rage').buffDuration ?? 8) - 0.3) this.rageAura.setScale(AURA_SCALE * (1 + Math.sin(_time / 90) * 0.04), AURA_SCALE * (1 + Math.sin(_time / 65 + 1) * 0.07));
     this.publish();
   }
 

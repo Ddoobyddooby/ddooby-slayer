@@ -40,6 +40,28 @@ export function backTone(color: number): number {
   return (m(r) << 16) | (m(g) << 8) | m(b);
 }
 
+/**
+ * Brush-style limb: a convex quad that tapers from width `wa` at `a` to `wb` at `b`
+ * (no round caps, no translucent overlap). Fill style must be set by the caller.
+ */
+export function limbQuad(g: Phaser.GameObjects.Graphics, ax: number, ay: number, bx: number, by: number, wa: number, wb: number): void {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const d = Math.hypot(dx, dy) || 1;
+  const nx = -dy / d;
+  const ny = dx / d;
+  const ha = wa / 2;
+  const hb = wb / 2;
+  g.fillTriangle(ax + nx * ha, ay + ny * ha, ax - nx * ha, ay - ny * ha, bx + nx * hb, by + ny * hb);
+  g.fillTriangle(ax - nx * ha, ay - ny * ha, bx - nx * hb, by - ny * hb, bx + nx * hb, by + ny * hb);
+}
+
+/** Start / end width of each visible bone as a fraction of the limb thickness: ends at about 2/3 of the start. */
+const BONE_W: Partial<Record<JointName, [number, number]>> = {
+  elB: [1, 0.84], hdB: [0.84, 0.67], elF: [1, 0.84], hdF: [0.84, 0.67],
+  knB: [1, 0.84], ftB: [0.84, 0.67], knF: [1, 0.84], ftF: [0.84, 0.67],
+};
+
 const BACK_BONES = new Set(['elB', 'hdB', 'knB', 'ftB']);
 
 const GRAVITY = 2100; // px/s²
@@ -174,23 +196,24 @@ export class Ragdoll {
       g.lineStyle(Math.max(2, s.thickness * 0.6), 0x55555f, 1);
       g.lineBetween(p.hdF.x, p.hdF.y, p.wTip.x, p.wTip.y);
     }
+    const th = s.thickness;
     // far limbs first in the lighter tone, then the body and near limbs
     for (const pass of [0, 1]) {
       const c = pass === 0 ? backTone(s.color) : s.color;
-      g.lineStyle(s.thickness, c, 1);
       g.fillStyle(c, 1);
       for (const [a, b, visible] of BONES) {
-        if (!visible || b === 'wTip' || b === 'head' || BACK_BONES.has(b) !== (pass === 0)) continue;
-        g.lineBetween(p[a].x, p[a].y, p[b].x, p[b].y);
-        g.fillCircle(p[b].x, p[b].y, s.thickness / 2);
+        const w = BONE_W[b];
+        if (!visible || !w || BACK_BONES.has(b) !== (pass === 0)) continue;
+        limbQuad(g, p[a].x, p[a].y, p[b].x, p[b].y, th * w[0], th * w[1]);
+        if (a !== 'sh' && a !== 'hip') g.fillCircle(p[a].x, p[a].y, (th * w[0]) / 2); // elbow / knee
+        if (b === 'hdB' || b === 'hdF' || b === 'ftB' || b === 'ftF') g.fillEllipse(p[b].x, p[b].y, th * 0.85, th * 0.7);
       }
     }
-    g.lineStyle(s.thickness + 2, s.color, 1);
-    g.lineBetween(p.hip.x, p.hip.y, p.sh.x, p.sh.y);
-    g.lineStyle(s.thickness, s.color, 1);
-    g.lineBetween(p.sh.x, p.sh.y, p.head.x, p.head.y);
-    g.fillCircle(p.hip.x, p.hip.y, s.thickness / 2 + 1);
-    g.fillCircle(p.sh.x, p.sh.y, s.thickness / 2 + 1);
+    g.fillStyle(s.color, 1);
+    limbQuad(g, p.hip.x, p.hip.y, p.sh.x, p.sh.y, th + 2, th * 0.9);
+    limbQuad(g, p.sh.x, p.sh.y, p.head.x, p.head.y, th * 0.75, th * 0.6);
+    g.fillCircle(p.hip.x, p.hip.y, (th + 2) / 2);
+    g.fillCircle(p.sh.x, p.sh.y, th / 2 + 0.5);
     g.fillCircle(p.head.x, p.head.y, s.headR);
   }
 

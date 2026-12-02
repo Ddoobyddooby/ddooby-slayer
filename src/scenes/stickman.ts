@@ -1,5 +1,5 @@
 import Phaser from 'phaser';
-import { backTone, type JointName, type RagSnapshot } from './ragdoll';
+import { backTone, limbQuad, type JointName, type RagSnapshot } from './ragdoll';
 
 const GHOST_RING_SIZE = 16;
 const GHOST_RINGS = new WeakMap<
@@ -489,25 +489,31 @@ export class Stickman {
       }
     }
 
-    const seg = (c: number, w: number, a: [number, number], b: [number, number]) => {
-      g.lineStyle(w, c, 1);
-      g.lineBetween(a[0], a[1], b[0], b[1]);
+    // brush limbs (ART-03 A): convex quads that taper to ~2/3, small joint circles, small oval hands/feet.
+    // Every shape is opaque, so nothing overlaps translucently.
+    const limb = (c: number, a: [number, number], b: [number, number], wa: number, wb: number) => {
       g.fillStyle(c, 1);
-      g.fillCircle(b[0], b[1], w / 2);
+      limbQuad(g, a[0], a[1], b[0], b[1], wa, wb);
     };
-    const dot = (c: number, w: number, a: [number, number]) => {
+    const joint = (c: number, w: number, a: [number, number]) => {
       g.fillStyle(c, 1);
       g.fillCircle(a[0], a[1], w / 2);
     };
+    const end = (c: number, a: [number, number]) => {
+      g.fillStyle(c, 1);
+      g.fillEllipse(a[0], a[1], th * 0.85, th * 0.7);
+    };
+    /** Upper segment th -> .84 th, lower .84 th -> .67 th, circle on the middle joint. */
+    const chain = (c: number, a: [number, number], m: [number, number], e: [number, number]) => {
+      limb(c, a, m, th, th * 0.84);
+      joint(c, th * 0.84, m);
+      limb(c, m, e, th * 0.84, th * 0.67);
+      end(c, e);
+    };
 
     // back limbs first (a tone lighter and greyer = depth)
-    dot(back, th, j.hip);
-    seg(back, th, j.hip, j.knB);
-    seg(back, th, j.knB, j.ftB);
-    dot(back, th * 1.18, j.ftB);
-    dot(back, th, j.sh);
-    seg(back, th, j.sh, j.elB);
-    seg(back, th, j.elB, j.hdB);
+    chain(back, j.hip, j.knB, j.ftB);
+    chain(back, j.sh, j.elB, j.hdB);
 
     if (st.cape >= 0) this.drawCape(g, j, mono, col);
 
@@ -515,22 +521,20 @@ export class Stickman {
     if (st.head === 'hood') this.drawMuffler(g, j, mono, col);
 
     // torso + head
-    seg(col, th + 2, j.hip, j.sh);
-    dot(col, th + 2, j.hip);
+    limb(col, j.hip, j.sh, th + 2, th * 0.9);
+    joint(col, th + 2, j.hip);
+    joint(col, th + 1, j.sh);
     g.fillStyle(col, 1);
     g.fillCircle(j.head[0], j.head[1], HEAD_R);
     if (!mono) this.drawSash(g, j, th);
     this.drawHeadgear(g, mono, col);
 
     // front leg
-    seg(col, th, j.hip, j.knF);
-    seg(col, th, j.knF, j.ftF);
-    dot(col, th * 1.18, j.ftF);
+    chain(col, j.hip, j.knF, j.ftF);
 
     // weapon, then the front arm over its grip
     this.drawWeapon(g, j, mono ? col : undefined);
-    seg(col, th, j.sh, j.elF);
-    seg(col, th, j.elF, j.hdF);
+    chain(col, j.sh, j.elF, j.hdF);
   }
 
   /** Point in head space: a = toward facing, b = up the neck. */

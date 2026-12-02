@@ -58,6 +58,7 @@ export class BootScene extends Phaser.Scene {
     this.makeShuriken();
     this.makeSmoke();
     this.makeAmbient();
+    this.makeInk();
     this.scene.start('battle');
   }
 
@@ -167,9 +168,99 @@ export class BootScene extends Phaser.Scene {
     this.bake(g, 'glow', 16, 16);
   }
 
+  /**
+   * Brush-stroke stamps (ART-03b), drawn once into a single white-on-alpha atlas ('ink') and tinted at use.
+   * Procedural rather than PNG: ~16 KB of canvas work at boot, no extra asset requests, and the shapes stay tweakable.
+   * Frames: sweep 256x96 (slash / heavy / sword mark), aura 128x128 (killing intent), splash 64x64 (hit / death ink),
+   * fiber 64x16 (dry-brush streak), bleed 32x32 (soft round blot).
+   */
+  private makeInk(): void {
+    const tex = this.textures.createCanvas('ink', 256, 224);
+    if (!tex) return;
+    const ctx = tex.getContext();
+    let seed = 7;
+    const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+    ctx.fillStyle = '#fff';
+    ctx.strokeStyle = '#fff';
 
+    // sweep (0,0,256,96): a crescent that swells in the middle and dries into a point, with a few fibre nicks and flecks
+    ctx.beginPath();
+    ctx.moveTo(4, 84);
+    ctx.quadraticCurveTo(110, 8, 252, 14);
+    ctx.quadraticCurveTo(120, 36, 4, 84);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(10, 86);
+    ctx.quadraticCurveTo(80, 30, 160, 34);
+    ctx.quadraticCurveTo(80, 52, 10, 86);
+    ctx.fill();
+    for (let i = 0; i < 16; i++) {
+      const x = 130 + rnd() * 120;
+      const y = 8 + rnd() * 34;
+      ctx.globalAlpha = 0.35 + rnd() * 0.5;
+      ctx.beginPath();
+      ctx.arc(x, y, 0.8 + rnd() * 2.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
 
+    // aura (0,96,128,128): a ragged flame silhouette (tinted flat red at use)
+    ctx.beginPath();
+    const cx = 64;
+    const cy = 96 + 64;
+    const pts = 14;
+    for (let i = 0; i <= pts * 2; i++) {
+      const t = (i / (pts * 2)) * Math.PI * 2;
+      const spike = i % 2 === 0 ? 1 : 0.62;
+      const up = Math.max(0, -Math.sin(t)); // flames lean upward
+      const r = (26 + up * 16) * spike + rnd() * 3;
+      const x = cx + Math.cos(t) * r;
+      const y = cy + Math.sin(t) * r * 1.2 - 4;
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.closePath();
+    ctx.fill();
 
+    // splash (128,96,64,64): a blot with radial droplets
+    ctx.beginPath();
+    ctx.arc(160, 128, 11, 0, Math.PI * 2);
+    ctx.fill();
+    for (let i = 0; i < 12; i++) {
+      const a = (i / 12) * Math.PI * 2 + rnd() * 0.4;
+      const d = 12 + rnd() * 10;
+      const r = 1.6 + rnd() * 3.2;
+      ctx.beginPath();
+      ctx.moveTo(160 + Math.cos(a - 0.2) * 10, 128 + Math.sin(a - 0.2) * 10);
+      ctx.lineTo(160 + Math.cos(a) * d, 128 + Math.sin(a) * d);
+      ctx.lineTo(160 + Math.cos(a + 0.2) * 10, 128 + Math.sin(a + 0.2) * 10);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(160 + Math.cos(a) * (d + 3), 128 + Math.sin(a) * (d + 3), r, 0, Math.PI * 2);
+      ctx.fill();
+    }
 
+    // fiber (128,160,64,16): dry-brush streak, several thin strands of uneven length
+    for (let i = 0; i < 6; i++) {
+      const y = 162 + i * 2.3;
+      const len = 30 + rnd() * 30;
+      ctx.globalAlpha = 0.55 + rnd() * 0.45;
+      ctx.fillRect(128 + rnd() * 6, y, len, 1.2 + rnd() * 0.8);
+    }
+    ctx.globalAlpha = 1;
 
+    // bleed (192,96,32,32): soft round blot
+    const grad = ctx.createRadialGradient(208, 112, 2, 208, 112, 15);
+    grad.addColorStop(0, 'rgba(255,255,255,1)');
+    grad.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(192, 96, 32, 32);
+
+    tex.add('sweep', 0, 0, 0, 256, 96);
+    tex.add('aura', 0, 0, 96, 128, 128);
+    tex.add('splash', 0, 128, 96, 64, 64);
+    tex.add('fiber', 0, 128, 160, 64, 16);
+    tex.add('bleed', 0, 192, 96, 32, 32);
+    tex.refresh();
+  }
 }

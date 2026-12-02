@@ -9,7 +9,7 @@
 - GEAR-01 push 완료(`436f988`).
 - VIEW-01(내려다보는 구도 + 다대일, 크기 동일·쪽별 번갈아 공격) 재리뷰 2 통과 → 커밋(미push).
 - VIEW-01 push 완료(`46ddcf9`).
-- 시안 선택: ART-03 A + 이펙트 8종, HUD-02a B → HUD-02b 리뷰 통과·커밋, **ART-03b 수정 1 진행 중**(Canvas 틴트 등).
+- 시안 선택: ART-03 A + 이펙트 8종, HUD-02a B → HUD-02b(`40f48fc`)·ART-03b 리뷰 통과·커밋(미push).
 - 다음: 두 작업 리뷰 → 폰 확인(프레임 측정). 이후 백로그(SFX-01, PRES-01, BAL-01) 사용자 결정.
 
 ## §1 진행 중
@@ -29,7 +29,7 @@
 | VIEW-01 | 살짝 내려다보는 구도 + 다대일(한쪽 2~3마리 동시) (`.codex-out/VIEW-01-request.md`) | claude-2 → codex-main | 완료(재리뷰 2 통과) | — | 캡처, 수치 불변 |
 | ART-03 | 캐릭터·이펙트 붓 터치화 시안 2안 (`.codex-out/ART-03-HUD-02-request.md`) | codex-design → 사용자 | 완료(A 선택) | — | 사용자 선택 |
 | HUD-02a | HUD 닌자 소품(두루마리·낙관·표창) 시안 2안 (같은 요청서) | codex-design → 사용자 | 완료(B 선택) | — | 사용자 선택 |
-| ART-03b | 캐릭터 붓 터치 A + 붓 획 이펙트 8종 구현 (`.codex-out/ART-03b-request.md`) | claude-2 | 진행 | ART-03 | 캡처, 폰 프레임 |
+| ART-03b | 캐릭터 붓 터치 A + 붓 획 이펙트 8종 구현 (`.codex-out/ART-03b-request.md`) | claude-2 → codex-main | 완료(재리뷰 2 통과) | ART-03 | 캡처, 폰 프레임 |
 | HUD-02b | HUD 닌자 소품 B 구현 (`.codex-out/HUD-02b-request.md`) | claude-1 → codex-main | 완료(리뷰 통과) | HUD-02a | 412·360 캡처 |
 | DOC-01 | 협업 문서 정비: AGENTS, CLAUDE(작업 흐름 포함), SPEC, TASKS, DESIGN | claude-main + 사용자 | 진행 | — | 사용자 확인 |
 

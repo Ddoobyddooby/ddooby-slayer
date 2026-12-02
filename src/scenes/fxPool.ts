@@ -11,15 +11,16 @@ export class FxPool {
 
   constructor(private readonly scene: Phaser.Scene) {}
 
-  acquire(x: number, y: number, key: string): Phaser.GameObjects.Image {
-    const stack = this.free.get(key);
+  acquire(x: number, y: number, key: string, frame?: string): Phaser.GameObjects.Image {
+    const pk = frame ? `${key}:${frame}` : key;
+    const stack = this.free.get(pk);
     let img = stack?.pop();
     while (img && !img.scene) img = stack?.pop(); // skip anything destroyed behind our back (inactive != destroyed)
     if (img) {
       this.scene.tweens.killTweensOf(img);
-      img.setPosition(x, y).setScale(1).setAngle(0).setAlpha(1).clearTint().setDepth(0).setVisible(true).setActive(true);
+      img.setPosition(x, y).setScale(1).setAngle(0).setFlip(false, false).setAlpha(1).clearTint().setDepth(0).setVisible(true).setActive(true);
     } else {
-      img = this.scene.add.image(x, y, key);
+      img = this.scene.add.image(x, y, key, frame);
     }
     this.live.add(img);
     return img;
@@ -29,7 +30,8 @@ export class FxPool {
     if (!this.live.delete(img)) return; // already returned
     this.scene.tweens.killTweensOf(img);
     img.setVisible(false).setActive(false);
-    const key = img.texture.key;
+    const fn = img.frame.name;
+    const key = fn === '__BASE' ? img.texture.key : `${img.texture.key}:${fn}`;
     const stack = this.free.get(key);
     if (stack) stack.push(img);
     else this.free.set(key, [img]);
