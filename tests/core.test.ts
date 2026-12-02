@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { Big } from '../src/core/bignum';
-import { GEAR, IDLE, STAGE } from '../src/core/balance';
+import { GEAR, GEAR_BASE_NAMES, IDLE, STAGE, gearName } from '../src/core/balance';
 import {
   bossFailed,
   bossKilled,
@@ -212,6 +212,22 @@ describe('equipped ids are validated on load (GEAR-01 fix2)', () => {
     expect(wrong.equipped).toEqual({ weapon: null, armor: 'armor:1:1' });
     const ok = deserialize('{"gear":{"weapon:0:0":{"level":1,"copies":0}},"equipped":{"weapon":"weapon:0:0"}}');
     expect(ok.equipped.weapon).toBe('weapon:0:0');
+  });
+});
+
+describe('gear names (GEAR-ART-02)', () => {
+  it('names all 10 shapes × 4 tiers as "<base> <tier>"', () => {
+    const seen = new Set<string>();
+    for (const type of ['weapon', 'armor'] as const)
+      for (let rarity = 0; rarity < 5; rarity++)
+        for (let tier = 0; tier < GEAR.tiersPerRarity; tier++) {
+          const n = gearName({ type, rarity, tier });
+          expect(n).toBe(`${GEAR_BASE_NAMES[type][rarity]} ${tier + 1}`);
+          seen.add(n);
+        }
+    expect(seen.size).toBe(40);
+    expect(gearName({ type: 'weapon', rarity: 2, tier: 2 })).toBe('물결 카타나 3');
+    expect(gearName({ type: 'armor', rarity: 4, tier: 0 })).toBe('금월 대갑 1');
   });
 });
 

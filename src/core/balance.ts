@@ -78,6 +78,17 @@ export const IDLE = {
 
 export type Rarity = 0 | 1 | 2 | 3 | 4;
 export const RARITY_NAMES = ['일반', '고급', '희귀', '영웅', '전설'] as const;
+/** Base names per rarity (GEAR-ART-02): one per icon shape. Tier is appended as a number. */
+export const GEAR_BASE_NAMES = {
+  weapon: ['철제 쿠나이', '대나무 닌자도', '물결 카타나', '자운 쌍검', '금월 나기나타'],
+  armor: ['삼베 닌자복', '초록 경갑', '파문 흉갑', '자운 사무라이 갑주', '금월 대갑'],
+} as const;
+
+/** "물결 카타나 3" — tier is 0-based in the key, 1-based in the name. */
+export function gearName(k: { type: 'weapon' | 'armor'; rarity: number; tier: number }): string {
+  return `${GEAR_BASE_NAMES[k.type][k.rarity]} ${k.tier + 1}`;
+}
+
 export const RARITY_COLORS = ['#b8c0cc', '#5fd068', '#4aa3ff', '#b46bff', '#ffb02e'] as const;
 
 export const GEAR = {

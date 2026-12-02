@@ -1,5 +1,5 @@
 import { Big } from '../core/bignum';
-import { GEAR, RARITY_COLORS, RARITY_NAMES, SKILLS, STAGE, STATS, type SkillId, type StatId } from '../core/balance';
+import { GEAR, RARITY_COLORS, RARITY_NAMES, SKILLS, gearName, STAGE, STATS, type SkillId, type StatId } from '../core/balance';
 import {
   canUpgradeAnyGear,
   drawGear,
@@ -378,9 +378,31 @@ function showDungeonResult(r: DungeonResult): void {
   store.changed();
 }
 
-function gearName(k: GearKey): string {
-  const kind = k.type === 'weapon' ? '검' : '갑옷';
-  return `${RARITY_NAMES[k.rarity]} ${kind} ${k.tier + 1}`;
+// GEAR-ART-02: type × rarity icons, bundled with hashed URLs and decoded up front so cards never flash empty
+const GEAR_ICONS = import.meta.glob('../assets/gear/*.webp', { eager: true, query: '?url', import: 'default' }) as Record<string, string>;
+function gearIconUrl(type: string, rarity: number): string {
+  return GEAR_ICONS[`../assets/gear/${type}-r${rarity}.webp`] ?? '';
+}
+// An <img> that fails to load hides itself and reveals the SVG symbol under it. The failed URL is remembered and
+// gearCard() renders `nofx` from the start, so the template keeps matching the DOM (patchPanel's isEqualNode would
+// otherwise replace the grid on every unrelated update and drop focus). Failure counts for the whole session.
+const failedIcons = new Set<string>();
+document.addEventListener(
+  'error', // doesn't bubble → capture phase
+  (ev) => {
+    const t = ev.target;
+    if (!(t instanceof HTMLImageElement)) return;
+    const box = t.closest('.gear .gi');
+    if (!box) return;
+    failedIcons.add(t.getAttribute('src') ?? '');
+    box.classList.add('nofx');
+  },
+  true,
+);
+for (const url of Object.values(GEAR_ICONS)) {
+  const im = new Image();
+  im.src = url;
+  void im.decode?.().catch(() => {});
 }
 
 function gearCard(id: string, compact = false): string {
@@ -388,9 +410,20 @@ function gearCard(id: string, compact = false): string {
   const g = store.state.gear[id];
   const eq = store.state.equipped[k.type] === id;
   const canLv = g && g.copies >= gearLevelUpCost(g.level) && g.level < GEAR.maxLevel;
-  return `<button class="gear r${k.rarity} ${eq ? 'eq' : ''}" data-action="gear" data-id="${id}" style="--rc:${RARITY_COLORS[k.rarity]}">
-    <span class="gi">${sym(k.type === 'weapon' ? 'i-sword2' : 'i-armor')}</span>
-    <span class="gt">${k.tier + 1}</span>
+  const iconUrl = gearIconUrl(k.type, k.rarity);
+  const label = [
+    gearName(k),
+    `${RARITY_NAMES[k.rarity]} ${k.type === 'weapon' ? '무기' : '방어구'}`,
+    g ? `Lv.${g.level}` : '',
+    g ? `중복 ${g.copies}/${gearLevelUpCost(g.level)}` : '',
+    eq ? '장착 중' : '',
+    g?.locked ? '잠김' : '',
+  ]
+    .filter(Boolean)
+    .join(', ');
+  return `<button class="gear r${k.rarity} ${eq ? 'eq' : ''}" data-action="gear" data-id="${id}" aria-label="${label}" style="--rc:${RARITY_COLORS[k.rarity]}">
+    <span class="gi${failedIcons.has(iconUrl) ? ' nofx' : ''}"><span class="gfb">${sym(k.type === 'weapon' ? 'i-sword2' : 'i-armor')}</span><img src="${iconUrl}" alt="" draggable="false" /></span>
+    <span class="gt">${k.tier + 1}</span>${k.tier > 0 ? `<span class="gs s${k.tier}"><i></i><i></i><i></i></span>` : ''}
     ${g ? `<span class="gl">Lv.${g.level}</span>` : ''}
     ${!compact && g ? `<span class="gc ${canLv ? 'up' : ''}">${g.copies}/${gearLevelUpCost(g.level)}</span>` : ''}
     ${eq ? '<span class="geq">E</span>' : ''}
@@ -632,7 +665,7 @@ function showGearDetail(id: string): void {
   const equip = (gearEffect(k, g.level, true) * 100).toFixed(1);
   const need = gearLevelUpCost(g.level);
   const eq = store.state.equipped[k.type] === id;
-  openModal(`<h3 class="rname" style="--rc:${RARITY_COLORS[k.rarity]}">${gearName(k)}</h3>
+  openModal(`<div class="rtag" style="--rc:${RARITY_COLORS[k.rarity]}">${RARITY_NAMES[k.rarity]} · ${k.type === 'weapon' ? '무기' : '방어구'}</div><h3 class="rname" style="--rc:${RARITY_COLORS[k.rarity]}">${gearName(k)}</h3>
     <div class="detail">${gearCard(id, true)}
       <ul><li>레벨 <b>${g.level}</b> / ${GEAR.maxLevel}</li><li>보유 효과 ${stat} <b>+${owned}%</b></li><li>장착 효과 ${stat} <b>+${equip}%</b></li><li>중복 보유 <b>${g.copies}</b>개</li></ul>
     </div>
