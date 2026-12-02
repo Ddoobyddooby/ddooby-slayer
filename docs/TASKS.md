@@ -6,8 +6,10 @@
 ## §0 진행 현황 · 다음 작업 (2026-11-30)
 
 - push 완료: `97725a6`까지(BOSS-01, BAL-02, SIZE-01, BOSS-02). 실기기 74~77fps, 끊김 0.
-- GEAR-01(장비 일괄 강화 + 잠금) 재리뷰 2 통과 → 커밋(미push).
-- 다음: 폰 설치·확인 → push 요청 시. 이후 백로그(SFX-01, PRES-01, BAL-01) 사용자 결정.
+- GEAR-01 push 완료(`436f988`).
+- VIEW-01(내려다보는 구도 + 다대일, 크기 동일·쪽별 번갈아 공격) 재리뷰 2 통과 → 커밋(미push).
+- **ART-03 / HUD-02a 시안 진행 중**(codex-design).
+- 다음: VIEW-01 폰 확인 → push 요청 시, 시안 선택. 이후 백로그(SFX-01, PRES-01, BAL-01) 사용자 결정.
 
 ## §1 진행 중
 
@@ -23,6 +25,9 @@
 | SIZE-01 | 영웅을 일반 적 크기(1.23)로 + 관련 좌표 정리 (`.codex-out/SIZE-01-request.md`) | claude-2 → codex-main | 완료(재리뷰 1 통과) | — | 캡처, 수치 불변 |
 | BOSS-02 | 보스 망토 6색 순환 (`.codex-out/BOSS-02-request.md`) | claude-2 → codex-main | 완료 | SIZE-01 | 6색 캡처 |
 | GEAR-01 | 장비 일괄 강화 + 잠금 (`.codex-out/GEAR-01-request.md`) | claude-1 → codex-main | 완료(재리뷰 2 통과) | — | 테스트·캡처 |
+| VIEW-01 | 살짝 내려다보는 구도 + 다대일(한쪽 2~3마리 동시) (`.codex-out/VIEW-01-request.md`) | claude-2 → codex-main | 완료(재리뷰 2 통과) | — | 캡처, 수치 불변 |
+| ART-03 | 캐릭터·이펙트 붓 터치화 시안 2안 (`.codex-out/ART-03-HUD-02-request.md`) | codex-design → 사용자 | 진행 | — | 사용자 선택 |
+| HUD-02a | HUD 닌자 소품(두루마리·낙관·표창) 시안 2안 (같은 요청서) | codex-design → 사용자 | 진행 | — | 사용자 선택 |
 | DOC-01 | 협업 문서 정비: AGENTS, CLAUDE(작업 흐름 포함), SPEC, TASKS, DESIGN | claude-main + 사용자 | 진행 | — | 사용자 확인 |
 
 ## §2 백로그 (우선순위는 사용자 결정)

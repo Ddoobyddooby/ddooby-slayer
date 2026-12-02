@@ -23,7 +23,12 @@ import { FxPool } from './fxPool';
 
 export const VIEW_W = 720;
 export const VIEW_H = 600;
-const GROUND_Y = 500;
+const GROUND_Y = 495; // the hero's baseline; fighters spread over the ground band around it
+/** Depth lanes are a foot-y offset from GROUND_Y (negative = further away); size does not change with depth. */
+/** Draw order by foot y (nearer = in front); characters stay inside depth 9..11, below effects. */
+/** Speed lines sit above every lane's characters. */
+const SPEEDLINE_DEPTH = 12;
+const depthOf = (y: number): number => 10 + (y - GROUND_Y) * 0.03;
 const HERO_X = VIEW_W / 2; // centre: enemies come from both sides
 const HERO_SCALE = 1.23; // = the mean mob scale: hero, mobs and boss share one size
 /** Boss cloak colours, cycled per stage (or dungeon level): orange, yellow, green, blue, indigo, purple. */
@@ -31,6 +36,18 @@ const BOSS_CAPES = [0xf28c28, 0xf2c230, 0x3fa34d, 0x2f7fd8, 0x3a4a9e, 0x8a4fc6];
 const HK = HERO_SCALE / 1.55; // hero-relative heights below were tuned at 1.55
 const ENGAGE_GAP = 90;
 const MOB_SPACING = 60;
+/**
+ * Where each enemy slot (counted outward from the hero, per side) stands: distance from the hero and
+ * depth lane. The first three surround the hero together (near / far / near-front); the 4th waits behind.
+ */
+const SLOTS: { dx: number; dy: number }[] = [
+  { dx: ENGAGE_GAP, dy: 6 },
+  { dx: 124, dy: -28 },
+  { dx: 152, dy: 10 },
+  { dx: 184, dy: -12 },
+];
+/** Enemies per side that attack at once (the rest wait their turn). */
+const ATTACKERS_PER_SIDE = 3;
 const RUN_SPEED = 280; // px/s world scroll while no enemy is engaged
 const MOB_ATTACK_INTERVAL = 1.4;
 const BOSS_ATTACK_INTERVAL = 1.8;
@@ -59,7 +76,7 @@ const DASH_REACH = 184;
 const STRIKE_DIST = 54;
 /** Battle camera is zoomed in a little so the fighters read bigger on a phone. */
 const BASE_ZOOM = 1.12;
-const CAM_CENTER_Y = 320;
+const CAM_CENTER_Y = 340; // looks a little lower so the front depth lane clears the skill bar
 const HERO_GHOST = 0x2b2140; // shadow-clone afterimages
 /** Natural spacing of strikes inside one combo before attack-speed compression (ms). */
 const LIGHT_GAP = 150;
@@ -99,13 +116,18 @@ interface Enemy {
   atk: Big;
   boss: boolean;
   dead: boolean;
-  attackTimer: number;
+  /** The y tween of a pop into the air while it lasts: it owns y, so the lane walk waits. */
+  liftTween: Phaser.Tweens.Tween | null;
+  /** Game-loop time of its last attack (the side's attack turn goes to whoever waited longest). */
+  lastAtk: number;
   slot: number;
   /** +1 = came from the right (faces left), -1 = came from the left. */
   side: 1 | -1;
   /** Launch velocity multiplier set by the blow that kills it (kick = flat & far, uppercut = high). */
   launch?: { vx: number; vy: number };
   scale: number;
+  /** Foot y of the lane it is walking to / standing in. */
+  laneY: number;
   color: number;
 }
 
@@ -128,6 +150,13 @@ export class BattleScene extends Phaser.Scene {
   private lastMaxHp: Big | null = null;
   private passiveAcc = 0;
   private heroDead = false;
+  /** Hero depth lane (foot-y offset), the y it currently stands at, and a jump offset on top. */
+  private heroLane = 0;
+  private heroFootY = GROUND_Y;
+  private jump = { v: 0 };
+  /** Per-side attack budget timer (seconds; NaN = disarmed). One attack per side per tick, whoever is in place. */
+  private sideTimer: Record<1 | -1, number> = { [1]: NaN, [-1]: NaN };
+  private heroDepth = 0;
   private attackCd = 0.4;
   private hitstopMs = 0;
   private bossTimer = 0;
@@ -170,7 +199,7 @@ export class BattleScene extends Phaser.Scene {
     this.makeAmbient();
     this.applyPalette();
 
-    this.rageAura = this.add.ellipse(HERO_X, GROUND_Y - 80 * HK, 160 * HK, 220 * HK, 0xb3001b, 0).setDepth(11);
+    this.rageAura = this.add.ellipse(HERO_X, this.heroFootY - 80 * HK, 160 * HK, 220 * HK, 0xb3001b, 0).setDepth(11);
     this.hero = new Stickman(this, HERO_X, GROUND_Y, {
       color: HERO_COLOR,
       facing: 1,
@@ -179,7 +208,7 @@ export class BattleScene extends Phaser.Scene {
       thickness: 5,
       glow: HERO_GLOW,
     });
-    this.hero.root.setScale(HERO_SCALE).setDepth(12);
+    this.hero.root.setScale(HERO_SCALE).setDepth(depthOf(GROUND_Y) + 0.005);
 
     this.sparks = this.add.particles(0, 0, 'spark', {
       speed: { min: 140, max: 460 },
@@ -408,10 +437,10 @@ export class BattleScene extends Phaser.Scene {
 
   private speedLines(): void {
     for (let i = 0; i < 3; i++) {
-      const y = GROUND_Y - (40 + this.rng() * 110) * HK;
+      const y = this.heroFootY - (40 + this.rng() * 110) * HK;
       const l = this.fx
         .acquire(this.hero.root.x - this.hero.facing * (20 + i * 16), y, 'streak')
-        .setDepth(11)
+        .setDepth(SPEEDLINE_DEPTH)
         .setScale(2.2, 0.5)
         .setAlpha(0.8);
       this.tweens.add({ targets: l, x: l.x - this.hero.facing * 60, alpha: 0, duration: 170, onComplete: () => this.fx.release(l) });
@@ -461,7 +490,7 @@ export class BattleScene extends Phaser.Scene {
     if (this.heroDead) return;
     const w = 64;
     const x = this.hero.root.x - w / 2;
-    const y = GROUND_Y - 186 * HK;
+    const y = this.heroFootY - 186 * HK;
     g.fillStyle(0x16161d, 0.8).fillRoundedRect(x - 2, y - 2, w + 4, 11, 4);
     g.fillStyle(ratio > 0.3 ? 0x2ec4b6 : 0xff4d6d, 1).fillRoundedRect(x, y, w * ratio, 7, 3);
   }
@@ -512,7 +541,8 @@ export class BattleScene extends Phaser.Scene {
     const [head, weapon] = kinds[Math.floor(this.rng() * kinds.length)];
     const color = boss ? ENEMY_COLOR.oni : head === 'kabuto' ? ENEMY_COLOR.kabuto : head === 'mask' ? ENEMY_COLOR.mask : ENEMY_COLOR.jingasa;
     const startX = side > 0 ? VIEW_W + 60 + slot * MOB_SPACING : -60 - slot * MOB_SPACING;
-    const stick = new Stickman(this, startX, GROUND_Y, {
+    const laneY = GROUND_Y + SLOTS[Math.min(slot, SLOTS.length - 1)].dy;
+    const stick = new Stickman(this, startX, laneY, {
       color,
       facing: side > 0 ? -1 : 1,
       weapon: boss ? 'kanabo' : weapon,
@@ -522,7 +552,7 @@ export class BattleScene extends Phaser.Scene {
       ...(boss ? { cape: BOSS_CAPES[(((this.dungeon ? this.dungeon.level : store.state.stage) - 1) % 6 + 6) % 6] } : {}),
     });
     const scale = 1.15 + this.rng() * 0.16;
-    const root = stick.root.setScale(scale).setDepth(10 - slot);
+    const root = stick.root.setScale(scale).setDepth(depthOf(laneY));
     stick.mode = 'run';
     const hpBar = this.add.graphics();
     root.add(hpBar);
@@ -535,10 +565,12 @@ export class BattleScene extends Phaser.Scene {
       atk: nums.atk,
       boss,
       dead: false,
-      attackTimer: (boss ? BOSS_ATTACK_INTERVAL : MOB_ATTACK_INTERVAL) * (0.6 + this.rng() * 0.6),
+      liftTween: null,
+      lastAtk: 0,
       slot,
       side,
       scale,
+      laneY,
       color,
     };
     if (boss) {
@@ -580,7 +612,7 @@ export class BattleScene extends Phaser.Scene {
   }
 
   private stopX(e: Enemy): number {
-    return HERO_X + e.side * (ENGAGE_GAP + e.slot * MOB_SPACING);
+    return HERO_X + e.side * SLOTS[Math.min(e.slot, SLOTS.length - 1)].dx;
   }
 
   private engaged(e: Enemy): boolean {
@@ -621,7 +653,19 @@ export class BattleScene extends Phaser.Scene {
     this.tweens.add({ targets: e.root, x: e.root.x + push, delay: hold, duration: 70, yoyo: true, ease: 'Quad.Out' });
     if (fx.lift && !e.boss) {
       // popped into the air, drops back down
-      this.tweens.add({ targets: e.root, y: GROUND_Y - 70, delay: hold, duration: 180, yoyo: true, ease: 'Quad.Out' });
+      const lift = e.liftTween;
+      if (!lift || lift.isDestroyed() || lift.isPendingRemove() || lift.isFinished()) {
+        // (a second pop while still airborne would yoyo back to mid-air, so it is skipped)
+        e.liftTween = this.tweens.add({
+          targets: e.root,
+          y: e.laneY - 70,
+          delay: hold,
+          duration: 180,
+          yoyo: true,
+          ease: 'Quad.Out',
+          onComplete: () => (e.liftTween = null),
+        });
+      }
     }
     if (e.hp.cmp(Big.ZERO) <= 0) this.killEnemy(e);
     else this.drawHpBar(e);
@@ -670,7 +714,7 @@ export class BattleScene extends Phaser.Scene {
     const vy = -Phaser.Math.Between(560, 780) * m.vy;
     const spin = e.side * Phaser.Math.FloatBetween(5, 11);
     const cam = this.cameras.main.worldView;
-    const doll = new Ragdoll(this, snap, vx, vy, spin, GROUND_Y, [cam.x + 8, cam.right - 8], (x, y, speed) => {
+    const doll = new Ragdoll(this, snap, vx, vy, spin, e.laneY, [cam.x + 8, cam.right - 8], (x, y, speed) => {
       this.dust.explode(Math.min(14, 4 + Math.round(speed / 150)), x, y);
       if (e.boss || speed > 900) this.cameras.main.shake(90, e.boss ? 0.01 : 0.004);
     });
@@ -740,7 +784,27 @@ export class BattleScene extends Phaser.Scene {
   private resetHeroBody(): void {
     const hero = this.hero.root;
     this.tweens.killTweensOf(hero);
-    hero.setY(GROUND_Y).setScale(HERO_SCALE);
+    this.tweens.killTweensOf(this.jump);
+    this.jump.v = 0;
+    hero.setY(this.heroFootY).setScale(this.heroScale());
+  }
+
+  /** The hero's size at its current depth lane. */
+  private heroScale(): number {
+    return HERO_SCALE;
+  }
+
+  /** Walk an enemy toward its lane (foot y); draw order follows its y. */
+  private settleLane(e: Enemy, dt: number): void {
+    const lift = e.liftTween;
+    if (lift) {
+      if (!lift.isDestroyed() && !lift.isPendingRemove() && !lift.isFinished()) return; // popped into the air: that tween owns y
+      e.liftTween = null;
+    }
+    const d = e.laneY - e.root.y;
+    if (Math.abs(d) < 0.3) return;
+    e.root.y += Math.sign(d) * Math.min(Math.abs(d), 120 * dt);
+    e.root.setDepth(depthOf(e.root.y));
   }
 
   /** Squash & stretch on the hero's whole body. */
@@ -748,11 +812,11 @@ export class BattleScene extends Phaser.Scene {
     const hero = this.hero.root;
     this.tweens.add({
       targets: hero,
-      scaleX: HERO_SCALE * sx,
-      scaleY: HERO_SCALE * sy,
+      scaleX: this.heroScale() * sx,
+      scaleY: this.heroScale() * sy,
       duration: ms,
       ease: 'Quad.Out',
-      onComplete: () => this.tweens.add({ targets: hero, scaleX: HERO_SCALE, scaleY: HERO_SCALE, duration: back, ease: 'Back.Out' }),
+      onComplete: () => this.tweens.add({ targets: hero, scaleX: this.heroScale(), scaleY: this.heroScale(), duration: back, ease: 'Back.Out' }),
     });
   }
 
@@ -801,6 +865,7 @@ export class BattleScene extends Phaser.Scene {
     this.hero.setFacing(f);
     const reach = STRIKE_DIST + (move === 'thrust' ? 22 : move === 'kick' ? -10 : 0);
     const dest = t.root.x - f * reach;
+    this.heroLane = t.laneY - GROUND_Y; // step into the target's depth lane
     const dist = Math.abs(dest - hero.x);
     const dashMs = dist < 14 ? 0 : Phaser.Math.Clamp(dist * 0.4, 45, 120) * k;
     this.resetHeroBody();
@@ -819,7 +884,7 @@ export class BattleScene extends Phaser.Scene {
 
     if (dashMs > 0) {
       this.speedLines();
-      if (dist > 90) this.smokePuff(hero.x, GROUND_Y - 50 * HK, 2);
+      if (dist > 90) this.smokePuff(hero.x, this.heroFootY - 50 * HK, 2);
       let lastGhost = 0;
       this.tweens.add({
         targets: hero,
@@ -839,8 +904,8 @@ export class BattleScene extends Phaser.Scene {
       this.heroSquash(0.92, 1.1, Math.max(windMs, dashMs), 60);
       this.time.delayedCall(Math.max(windMs, dashMs) * 0.6, () => this.glint());
       if (move === 'jump') {
-        this.tweens.add({ targets: hero, y: GROUND_Y - 62 * HK, duration: Math.max(windMs, dashMs), ease: 'Quad.Out' });
-        this.tweens.add({ targets: hero, y: GROUND_Y, delay: Math.max(windMs, dashMs), duration: 55 * k, ease: 'Quad.In' });
+        this.tweens.add({ targets: this.jump, v: -62 * HK, duration: Math.max(windMs, dashMs), ease: 'Quad.Out' });
+        this.tweens.add({ targets: this.jump, v: 0, delay: Math.max(windMs, dashMs), duration: 55 * k, ease: 'Quad.In' });
       }
     }
 
@@ -865,7 +930,7 @@ export class BattleScene extends Phaser.Scene {
       if (move) {
         this.heroSquash(1.1, 0.9, 50, 160); // land the blow: squash
         this.cameras.main.shake(110, move === 'jump' ? 0.01 : 0.006);
-        if (move === 'jump') this.dust.explode(10, hero.x + f * 20, GROUND_Y);
+        if (move === 'jump') this.dust.explode(10, hero.x + f * 20, this.heroFootY);
       }
       if (finishing) {
         // last enemy of the wave: a beat of slow motion
@@ -883,9 +948,40 @@ export class BattleScene extends Phaser.Scene {
   private returnHome(seq: number): void {
     if (seq !== this.attackSeq || this.heroDead) return;
     const hero = this.hero.root;
+    this.heroLane = 0;
     if (Math.abs(hero.x - HERO_X) < 6) return;
     this.resetHeroBody();
     this.tweens.add({ targets: hero, x: HERO_X, duration: 170, ease: 'Quad.InOut' });
+  }
+
+  /**
+   * Incoming damage budget: each side swings once per tick, exactly as the old single front enemy did
+   * (interval x number of sides in contact), but the swing goes to whichever of the first three
+   * enemies has waited longest. Only enemies fully in place (x and lane) take a turn; an expired
+   * timer waits for one to arrive.
+   */
+  private enemyTurns(alive: Enemy[], dt: number): void {
+    const ready = (e: Enemy) =>
+      (e.slot < ATTACKERS_PER_SIDE || e.boss) && this.engaged(e) && Math.abs(e.root.y - e.laneY) < 2;
+    const turns = { [1]: [] as Enemy[], [-1]: [] as Enemy[] };
+    for (const e of alive) if (ready(e)) turns[e.side].push(e);
+    const sides = (turns[1].length > 0 ? 1 : 0) + (turns[-1].length > 0 ? 1 : 0) || 1;
+    for (const side of [1, -1] as const) {
+      const list = turns[side];
+      if (list.length === 0) {
+        if (!alive.some((e) => e.side === side)) this.sideTimer[side] = NaN; // wave gone: next one starts fresh
+        continue;
+      }
+      const boss = list.some((e) => e.boss);
+      const interval = boss ? BOSS_ATTACK_INTERVAL : MOB_ATTACK_INTERVAL;
+      if (Number.isNaN(this.sideTimer[side])) this.sideTimer[side] = interval * (0.6 + this.rng() * 0.6);
+      this.sideTimer[side] -= dt;
+      if (this.sideTimer[side] > 0) continue;
+      const who = list.reduce((a, b) => (b.lastAtk < a.lastAtk ? b : a));
+      who.lastAtk = this.game.loop.time;
+      this.enemyAttack(who);
+      this.sideTimer[side] = interval * sides;
+    }
   }
 
   private enemyAttack(e: Enemy): void {
@@ -906,7 +1002,7 @@ export class BattleScene extends Phaser.Scene {
           [POSES.idle, 160],
         ]);
       }
-      this.damageText(this.hero.root.x, GROUND_Y - 200 * HK, e.atk.format(), 'hurt');
+      this.damageText(this.hero.root.x, this.heroFootY - 200 * HK, e.atk.format(), 'hurt');
       if (e.boss) this.cameras.main.shake(140, 0.007);
       if (this.heroHp.cmp(Big.ZERO) <= 0) this.onHeroDeath();
     });
@@ -924,11 +1020,14 @@ export class BattleScene extends Phaser.Scene {
     this.hero.play([]);
     this.hero.spin = 0;
     this.tweens.killTweensOf(this.hero.root);
-    this.tweens.add({ targets: this.hero.root, angle: -80, alpha: 0.4, y: GROUND_Y + 6, duration: 420, ease: 'Quad.In' });
+    this.tweens.add({ targets: this.hero.root, angle: -80, alpha: 0.4, y: this.heroFootY + 6, duration: 420, ease: 'Quad.In' });
     this.cameras.main.shake(260, 0.011);
     this.time.delayedCall(1300, () => {
       this.clearEnemies();
       this.applyPalette();
+      this.heroLane = 0;
+      this.heroFootY = GROUND_Y;
+      this.jump.v = 0;
       this.hero.root.setAngle(0).setAlpha(1).setY(GROUND_Y).setX(HERO_X).setScale(HERO_SCALE);
       this.hero.mode = 'idle';
       this.heroHp = store.stats().maxHp;
@@ -949,10 +1048,10 @@ export class BattleScene extends Phaser.Scene {
       this.hero.tint = RAGE_COLOR;
       this.hero.setGlow(RAGE_GLOW);
       this.rageAura.setAlpha(0.22);
-      this.smokePuff(this.hero.root.x, GROUND_Y - 70 * HK, 4, 0x5c0012);
+      this.smokePuff(this.hero.root.x, this.heroFootY - 70 * HK, 4, 0x5c0012);
       this.tweens.add({ targets: this.rageAura, scale: { from: 0.6, to: 1 }, duration: 260, ease: 'Back.Out' });
       this.cameras.main.flash(120, 255, 80, 80);
-      this.impactBurst(this.hero.root.x, GROUND_Y - 90 * HK, true, 0xff3b3b);
+      this.impactBurst(this.hero.root.x, this.heroFootY - 90 * HK, true, 0xff3b3b);
       return true;
     }
     const targets = this.aliveEnemies().filter((e) => e.root.x > 20 && e.root.x < VIEW_W - 20);
@@ -976,7 +1075,7 @@ export class BattleScene extends Phaser.Scene {
         ],
         { trail: true },
       );
-      [96, 70, 118].map((h) => GROUND_Y - h * HK).forEach((y, i) => {
+      [96, 70, 118].map((h) => this.heroFootY - h * HK).forEach((y, i) => {
         this.time.delayedCall(60 + i * 70, () => {
           // re-aim per shot from the hero's current x toward the locked target
           const f = aim(this.hero.root.x, f0);
@@ -1008,7 +1107,7 @@ export class BattleScene extends Phaser.Scene {
       const seq = ++this.attackSeq;
       const step = 120;
       this.castingUntil = this.game.loop.time + d.hits * step + 220;
-      this.smokePuff(this.hero.root.x, GROUND_Y - 60 * HK, 5);
+      this.smokePuff(this.hero.root.x, this.heroFootY - 60 * HK, 5);
       this.hero.root.setAlpha(0.55);
       for (let i = 0; i < d.hits; i++) {
         this.time.delayedCall(80 + i * step, () => {
@@ -1019,7 +1118,9 @@ export class BattleScene extends Phaser.Scene {
             const side: 1 | -1 = this.rng() < 0.5 ? 1 : -1;
             this.hero.ghost(this, HERO_GHOST, 0.45, 220);
             this.resetHeroBody();
-            this.hero.root.setX(tgt.root.x - side * STRIKE_DIST).setAlpha(0.55);
+            this.heroLane = tgt.laneY - GROUND_Y;
+            this.heroFootY = tgt.laneY;
+            this.hero.root.setX(tgt.root.x - side * STRIKE_DIST).setY(tgt.laneY).setAlpha(0.55).setScale(this.heroScale());
             this.hero.setFacing(side);
             const sw = HERO_SWINGS[i % HERO_SWINGS.length];
             this.hero.play(
@@ -1042,7 +1143,7 @@ export class BattleScene extends Phaser.Scene {
       }
       this.time.delayedCall(80 + d.hits * step, () => {
         this.hero.root.setAlpha(1);
-        this.smokePuff(this.hero.root.x, GROUND_Y - 60 * HK, 4);
+        this.smokePuff(this.hero.root.x, this.heroFootY - 60 * HK, 4);
         this.returnHome(seq);
       });
     } else if (id === 'thunder') {
@@ -1079,7 +1180,7 @@ export class BattleScene extends Phaser.Scene {
         });
         // the flash line along the path
         const line = this.add
-          .image((fromX + toX) / 2, GROUND_Y - 78 * HK, 'cut')
+          .image((fromX + toX) / 2, this.heroFootY - 78 * HK, 'cut')
           .setDepth(24)
           .setScale(0, 1.6);
         this.tweens.add({ targets: line, scaleX: Math.abs(toX - fromX) / 240, duration: 90, ease: 'Expo.Out' });
@@ -1170,7 +1271,7 @@ export class BattleScene extends Phaser.Scene {
       const i = nextSlot[e.side]++; // slots count outward from the hero, per side
       if (e.slot !== i) {
         e.slot = i;
-        e.root.setDepth(10 - i);
+        e.laneY = GROUND_Y + SLOTS[Math.min(i, SLOTS.length - 1)].dy;
       }
     }
 
@@ -1200,12 +1301,11 @@ export class BattleScene extends Phaser.Scene {
 
     // movement: enemies run in; world scrolls while nobody is engaged
     const anyEngaged = alive.some((e) => this.inReach(e));
-    // surrounded: each side's front enemy attacks half as often, so total incoming damage stays the same
-    const sidesEngaged = new Set(alive.filter((e) => this.engaged(e)).map((e) => e.side)).size || 1;
     if (!this.heroDead) {
       this.hero.mode = anyEngaged ? 'idle' : 'run';
       if (!anyEngaged) {
         this.hero.setFacing(1);
+        this.heroLane = 0;
         // nothing left to hit: drift back to the centre
         if (Math.abs(this.hero.root.x - HERO_X) > 6 && !this.tweens.isTweening(this.hero.root)) this.returnHome(this.attackSeq);
       }
@@ -1215,6 +1315,7 @@ export class BattleScene extends Phaser.Scene {
       this.backdrop.scroll(scroll);
     }
     for (const e of alive) {
+      this.settleLane(e, dt);
       const stop = this.stopX(e);
       const away = (e.root.x - stop) * e.side; // > 0 while still approaching
       if (away > 0) {
@@ -1223,13 +1324,21 @@ export class BattleScene extends Phaser.Scene {
         e.stick.mode = away > 45 ? 'run' : 'idle';
       } else {
         e.stick.mode = 'idle';
-        if (!this.heroDead) {
-          e.attackTimer -= dt;
-          if (e.attackTimer <= 0 && (e.slot === 0 || e.boss)) {
-            this.enemyAttack(e);
-            e.attackTimer = (e.boss ? BOSS_ATTACK_INTERVAL : MOB_ATTACK_INTERVAL) * sidesEngaged;
-          }
-        }
+      }
+    }
+    if (!this.heroDead) this.enemyTurns(alive, dt);
+
+    // hero follows its depth lane (fast), plus any jump offset; draw order by foot y
+    if (!this.heroDead) {
+      const want = GROUND_Y + this.heroLane;
+      const dy = want - this.heroFootY;
+      if (Math.abs(dy) > 0.3) this.heroFootY += Math.sign(dy) * Math.min(Math.abs(dy), 900 * dt);
+      this.hero.root.y = this.heroFootY + this.jump.v;
+      const depth = depthOf(this.heroFootY) + 0.005;
+      if (depth !== this.heroDepth) {
+        this.heroDepth = depth;
+        this.hero.root.setDepth(depth);
+        this.rageAura.setDepth(depth - 0.002);
       }
     }
 
@@ -1279,7 +1388,7 @@ export class BattleScene extends Phaser.Scene {
       }
     }
 
-    this.rageAura.setPosition(this.hero.root.x, GROUND_Y - 80 * HK);
+    this.rageAura.setPosition(this.hero.root.x, this.heroFootY - 80 * HK);
     this.publish();
   }
 

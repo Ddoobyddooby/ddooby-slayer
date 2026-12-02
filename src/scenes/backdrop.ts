@@ -9,8 +9,12 @@ const STRIP: Record<Exclude<BgLayer, 'sky'>, { y: number; h: number }> = {
   far: { y: 200, h: 300 },
   mid: { y: 200, h: 300 },
   near: { y: 80, h: 420 },
-  ground: { y: 500, h: 100 },
+  // the ground band reaches up and is stretched, so fighters can stand at several depths on it
+  ground: { y: 440, h: 160 },
 };
+
+/** Vertical stretch of the 100px-tall ground texture over its 160px band. */
+const GROUND_STRETCH = 1.6;
 
 /**
  * Ink-wash backdrop: a fixed sky plus four horizontally tiling strips. Only the current
@@ -36,6 +40,7 @@ export class Backdrop {
     for (const layer of ['far', 'mid', 'near', 'ground'] as const) {
       const { y, h } = STRIP[layer];
       this.strips[layer] = scene.add.tileSprite(0, y, width, h, bgKey(place, layer)).setOrigin(0, 0);
+      if (layer === 'ground') this.strips[layer].setTileScale(1, GROUND_STRETCH);
     }
   }
 
