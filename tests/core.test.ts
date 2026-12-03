@@ -1,12 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { Big } from '../src/core/bignum';
-import { GEAR, GEAR_BASE_NAMES, IDLE, STAGE, gearName } from '../src/core/balance';
+import { GEAR, GEAR_BASE_NAMES, IDLE, STAGE, WEAPON_FAMILIES, gearName } from '../src/core/balance';
 import {
   bossFailed,
   bossKilled,
   bossReady,
   claimIdle,
   drawGear,
+  equipBest,
+  equipGear,
+  rollGear,
   grantIdle,
   heroDied,
   learnSkill,
@@ -28,7 +31,14 @@ import {
   statCost,
   statCostN,
 } from '../src/core/formulas';
-import { deserialize, newGame, serialize } from '../src/core/state';
+import { deserialize, equippedWeaponFamily, equippedWeaponRarity, gearId, newGame, parseGearId, serialize, tryParseGearId } from '../src/core/state';
+
+const mulberry32 = (a: number) => () => {
+  a = (a + 0x6d2b79f5) | 0;
+  let t = Math.imul(a ^ (a >>> 15), 1 | a);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+};
 
 const seq = (...vals: number[]) => {
   let i = 0;
@@ -105,7 +115,7 @@ describe('gear', () => {
     drawGear(s, 1, rng);
     drawGear(s, 1, rng);
     drawGear(s, 1, rng);
-    const id = 'weapon:0:0';
+    const id = 'weapon:sword:0:0';
     expect(s.gear[id]).toEqual({ level: 1, copies: 2 });
     expect(s.equipped.weapon).toBe(id);
     expect(levelUpGear(s, id)).toBe(true); // costs 1 copy
@@ -119,65 +129,65 @@ describe('bulk gear upgrade and lock (GEAR-01)', () => {
   // level L → L+1 costs L copies, so 1→2→3→4 needs 1+2+3 = 6 copies
   it('levels up repeatedly and spends exactly the copies used', () => {
     const s = newGame(0);
-    s.gear['weapon:0:0'] = { level: 1, copies: 7 };
+    s.gear['weapon:sword:0:0'] = { level: 1, copies: 7 };
     expect(canUpgradeAnyGear(s)).toBe(true);
     expect(upgradeAllGear(s)).toEqual({ items: 1, levels: 3 });
-    expect(s.gear['weapon:0:0']).toEqual({ level: 4, copies: 1 });
+    expect(s.gear['weapon:sword:0:0']).toEqual({ level: 4, copies: 1 });
     expect(canUpgradeAnyGear(s)).toBe(false);
   });
 
   it('skips locked gear and reports 0 when nothing can be upgraded', () => {
     const s = newGame(0);
-    s.gear['weapon:0:0'] = { level: 1, copies: 5 };
+    s.gear['weapon:sword:0:0'] = { level: 1, copies: 5 };
     s.gear['armor:1:2'] = { level: 1, copies: 1 };
-    expect(toggleGearLock(s, 'weapon:0:0')).toBe(true);
+    expect(toggleGearLock(s, 'weapon:sword:0:0')).toBe(true);
     expect(upgradeAllGear(s)).toEqual({ items: 1, levels: 1 });
-    expect(s.gear['weapon:0:0']).toMatchObject({ level: 1, copies: 5, locked: true });
+    expect(s.gear['weapon:sword:0:0']).toMatchObject({ level: 1, copies: 5, locked: true });
     expect(s.gear['armor:1:2']).toMatchObject({ level: 2, copies: 0 });
     expect(upgradeAllGear(s)).toEqual({ items: 0, levels: 0 });
     expect(canUpgradeAnyGear(s)).toBe(false);
-    expect(levelUpGear(s, 'weapon:0:0')).toBe(true); // single upgrade ignores the lock
+    expect(levelUpGear(s, 'weapon:sword:0:0')).toBe(true); // single upgrade ignores the lock
   });
 
   it('stops at the max level and never touches equipment', () => {
     const s = newGame(0);
-    s.gear['weapon:3:0'] = { level: GEAR.maxLevel - 1, copies: 1000 };
+    s.gear['weapon:sword:3:0'] = { level: GEAR.maxLevel - 1, copies: 1000 };
     s.equipped.weapon = null;
     const before = 1000 - (GEAR.maxLevel - 1);
     expect(upgradeAllGear(s)).toEqual({ items: 1, levels: 1 });
-    expect(s.gear['weapon:3:0']).toEqual({ level: GEAR.maxLevel, copies: before });
+    expect(s.gear['weapon:sword:3:0']).toEqual({ level: GEAR.maxLevel, copies: before });
     expect(canUpgradeAnyGear(s)).toBe(false);
     expect(s.equipped.weapon).toBeNull();
   });
 
   it('lock toggles back and forth, only for owned gear', () => {
     const s = newGame(0);
-    s.gear['weapon:0:0'] = { level: 1, copies: 0 };
-    expect(toggleGearLock(s, 'weapon:0:0')).toBe(true);
-    expect(toggleGearLock(s, 'weapon:0:0')).toBe(false);
+    s.gear['weapon:sword:0:0'] = { level: 1, copies: 0 };
+    expect(toggleGearLock(s, 'weapon:sword:0:0')).toBe(true);
+    expect(toggleGearLock(s, 'weapon:sword:0:0')).toBe(false);
     expect(toggleGearLock(s, 'armor:4:3')).toBe(false); // not owned
     expect(s.gear['armor:4:3']).toBeUndefined();
   });
 
   it('old saves without the lock flag load as unlocked; the flag survives a round trip', () => {
-    const old = deserialize('{"gear":{"weapon:0:0":{"level":2,"copies":3}}}');
-    expect(old.gear['weapon:0:0'].locked).toBeUndefined();
+    const old = deserialize('{"gear":{"weapon:sword:0:0":{"level":2,"copies":3}}}');
+    expect(old.gear['weapon:sword:0:0'].locked).toBeUndefined();
     expect(upgradeAllGear(old)).toEqual({ items: 1, levels: 1 });
-    toggleGearLock(old, 'weapon:0:0');
-    expect(deserialize(serialize(old)).gear['weapon:0:0'].locked).toBe(true);
+    toggleGearLock(old, 'weapon:sword:0:0');
+    expect(deserialize(serialize(old)).gear['weapon:sword:0:0'].locked).toBe(true);
   });
 
   it('corrupt gear entries load repaired and never upgrade for free or hang (GEAR-01 fix1)', () => {
     const s = deserialize(
       JSON.stringify({
         gear: {
-          'weapon:0:0': { level: 1, copies: 1 },
+          'weapon:sword:0:0': { level: 1, copies: 1 },
           'armor:1:2': { level: 1 }, // copies missing
-          'weapon:2:1': { level: -1e20, copies: 1 },
+          'weapon:sword:2:1': { level: -1e20, copies: 1 },
           'armor:0:1': { level: 1e30, copies: 5 },
-          'weapon:3:0': { level: 2, copies: -4, locked: 'yes' },
+          'weapon:sword:3:0': { level: 2, copies: -4, locked: 'yes' },
           'armor:3:1': { level: 1, copies: null },
-          'weapon:1:1': 7,
+          'weapon:sword:1:1': 7,
         },
       }),
     );
@@ -185,13 +195,13 @@ describe('bulk gear upgrade and lock (GEAR-01)', () => {
       expect(Number.isInteger(g.level) && g.level >= 1 && g.level <= GEAR.maxLevel).toBe(true);
       expect(Number.isInteger(g.copies) && g.copies >= 0).toBe(true);
     }
-    expect(s.gear['weapon:1:1']).toBeUndefined();
-    expect(s.gear['weapon:3:0'].locked).toBeUndefined();
+    expect(s.gear['weapon:sword:1:1']).toBeUndefined();
+    expect(s.gear['weapon:sword:3:0'].locked).toBeUndefined();
     const r = upgradeAllGear(s);
-    expect(r).toEqual({ items: 2, levels: 2 }); // weapon:0:0 and the repaired weapon:2:1 (each pays its own 1 copy)
-    expect(s.gear['weapon:0:0']).toMatchObject({ level: 2, copies: 0 });
+    expect(r).toEqual({ items: 2, levels: 2 }); // weapon:sword:0:0 and the repaired weapon:sword:2:1 (each pays its own 1 copy)
+    expect(s.gear['weapon:sword:0:0']).toMatchObject({ level: 2, copies: 0 });
     expect(s.gear['armor:1:2']).toMatchObject({ level: 1, copies: 0 });
-    expect(s.gear['weapon:2:1']).toMatchObject({ level: 2, copies: 0 }); // level repaired to 1, then pays its own copy
+    expect(s.gear['weapon:sword:2:1']).toMatchObject({ level: 2, copies: 0 }); // level repaired to 1, then pays its own copy
     expect(s.gear['armor:0:1']).toMatchObject({ level: GEAR.maxLevel, copies: 5 }); // huge level clamps to max, no spend
   });
 });
@@ -199,35 +209,162 @@ describe('bulk gear upgrade and lock (GEAR-01)', () => {
 describe('equipped ids are validated on load (GEAR-01 fix2)', () => {
   it('drops equips pointing at removed, missing or wrong-slot gear; keeps valid ones', () => {
     const bad = deserialize(
-      JSON.stringify({ gear: { 'weapon:0:0': 7, 'armor:0:0': null }, equipped: { weapon: 'weapon:0:0', armor: 'armor:0:0' } }),
+      JSON.stringify({ gear: { 'weapon:sword:0:0': 7, 'armor:0:0': null }, equipped: { weapon: 'weapon:sword:0:0', armor: 'armor:0:0' } }),
     );
     expect(bad.equipped).toEqual({ weapon: null, armor: null });
     expect(() => heroStats(bad)).not.toThrow();
-    const ghost = deserialize('{"gear":{},"equipped":{"weapon":"weapon:9:9","armor":"weapon:0:0"}}');
+    const ghost = deserialize('{"gear":{},"equipped":{"weapon":"weapon:9:9","armor":"weapon:sword:0:0"}}');
     expect(ghost.equipped).toEqual({ weapon: null, armor: null });
     expect(() => heroStats(ghost)).not.toThrow();
     const wrong = deserialize(
-      '{"gear":{"weapon:0:0":{"level":1,"copies":0},"armor:1:1":{"level":2,"copies":0}},"equipped":{"weapon":"armor:1:1","armor":"armor:1:1"}}',
+      '{"gear":{"weapon:sword:0:0":{"level":1,"copies":0},"armor:1:1":{"level":2,"copies":0}},"equipped":{"weapon":"armor:1:1","armor":"armor:1:1"}}',
     );
     expect(wrong.equipped).toEqual({ weapon: null, armor: 'armor:1:1' });
-    const ok = deserialize('{"gear":{"weapon:0:0":{"level":1,"copies":0}},"equipped":{"weapon":"weapon:0:0"}}');
-    expect(ok.equipped.weapon).toBe('weapon:0:0');
+    const ok = deserialize('{"gear":{"weapon:sword:0:0":{"level":1,"copies":0}},"equipped":{"weapon":"weapon:sword:0:0"}}');
+    expect(ok.equipped.weapon).toBe('weapon:sword:0:0');
   });
 });
 
-describe('gear names (GEAR-ART-02)', () => {
-  it('names all 10 shapes × 4 tiers as "<base> <tier>"', () => {
+describe('gear names (GEAR-ART-02, WPN-02)', () => {
+  it('names 3 weapon families × 5 rarities + 5 armors, × 4 tiers, all unique', () => {
     const seen = new Set<string>();
-    for (const type of ['weapon', 'armor'] as const)
+    for (const family of WEAPON_FAMILIES)
       for (let rarity = 0; rarity < 5; rarity++)
         for (let tier = 0; tier < GEAR.tiersPerRarity; tier++) {
-          const n = gearName({ type, rarity, tier });
-          expect(n).toBe(`${GEAR_BASE_NAMES[type][rarity]} ${tier + 1}`);
+          const n = gearName({ type: 'weapon', family, rarity, tier });
+          expect(n).toBe(`${GEAR_BASE_NAMES.weapon[family][rarity]} ${tier + 1}`);
           seen.add(n);
         }
-    expect(seen.size).toBe(40);
-    expect(gearName({ type: 'weapon', rarity: 2, tier: 2 })).toBe('물결 카타나 3');
+    for (let rarity = 0; rarity < 5; rarity++)
+      for (let tier = 0; tier < GEAR.tiersPerRarity; tier++) seen.add(gearName({ type: 'armor', rarity, tier }));
+    expect(seen.size).toBe(80);
+    expect(gearName({ type: 'weapon', family: 'sword', rarity: 2, tier: 2 })).toBe('물결 카타나 3');
+    expect(gearName({ type: 'weapon', family: 'staff', rarity: 4, tier: 0 })).toBe('금월 나기나타 1');
+    expect(gearName({ type: 'weapon', family: 'claw', rarity: 0, tier: 3 })).toBe('삼베 철조 4');
+    expect(gearName({ type: 'weapon', rarity: 4, tier: 1 })).toBe('월백 태도 2'); // no family → sword
     expect(gearName({ type: 'armor', rarity: 4, tier: 0 })).toBe('금월 대갑 1');
+  });
+  it('the 15 weapon base names are all distinct', () => {
+    const all = WEAPON_FAMILIES.flatMap((f) => [...GEAR_BASE_NAMES.weapon[f]]);
+    expect(all).toHaveLength(15);
+    expect(new Set(all).size).toBe(15);
+  });
+});
+
+describe('weapon families (WPN-02)', () => {
+  const load = (gear: object, equipped: object = {}) => deserialize(JSON.stringify({ gear, equipped }));
+
+  it('ids: weapons carry the family, armor ids are unchanged', () => {
+    expect(gearId({ type: 'weapon', family: 'claw', rarity: 3, tier: 1 })).toBe('weapon:claw:3:1');
+    expect(gearId({ type: 'armor', rarity: 2, tier: 0 })).toBe('armor:2:0');
+    expect(parseGearId('weapon:staff:4:2')).toEqual({ type: 'weapon', family: 'staff', rarity: 4, tier: 2 });
+    expect(tryParseGearId('weapon:bow:1:1')).toBeNull();
+    expect(tryParseGearId('weapon:sword:5:0')).toBeNull();
+    expect(tryParseGearId('weapon:sword:0:4')).toBeNull();
+    expect(tryParseGearId('armor:1:1:1')).toBeNull();
+  });
+
+  it('migrates legacy weapon ids: r0-r3 → sword, r4 → staff, with level/copies/lock intact', () => {
+    for (let r = 0; r < 5; r++) {
+      const s = load({ [`weapon:${r}:2`]: { level: 7, copies: 3, locked: true } });
+      const id = `weapon:${r === 4 ? 'staff' : 'sword'}:${r}:2`;
+      expect(Object.keys(s.gear)).toEqual([id]);
+      expect(s.gear[id]).toEqual({ level: 7, copies: 3, locked: true });
+    }
+  });
+
+  it('legacy ids with leading zeros branch on the parsed rarity and are stored normalized', () => {
+    const s = load({ 'weapon:04:1': { level: 3, copies: 1 }, 'weapon:03:0': { level: 2, copies: 0 } }, { weapon: 'weapon:04:1' });
+    expect(Object.keys(s.gear).sort()).toEqual(['weapon:staff:4:1', 'weapon:sword:3:0']);
+    expect(s.equipped.weapon).toBe('weapon:staff:4:1');
+    expect(equippedWeaponRarity(s)).toBe(4);
+    expect(equippedWeaponRarity(newGame(0))).toBe(0);
+  });
+
+  it('migrates equipped.weapon with the same mapping and keeps armor', () => {
+    const s = load(
+      { 'weapon:4:1': { level: 2, copies: 0 }, 'armor:1:1': { level: 1, copies: 0 } },
+      { weapon: 'weapon:4:1', armor: 'armor:1:1' },
+    );
+    expect(s.equipped).toEqual({ weapon: 'weapon:staff:4:1', armor: 'armor:1:1' });
+    expect(equippedWeaponFamily(s)).toBe('staff');
+    const sw = load({ 'weapon:1:0': { level: 1, copies: 0 } }, { weapon: 'weapon:1:0' });
+    expect(sw.equipped.weapon).toBe('weapon:sword:1:0');
+  });
+
+  it('is idempotent: loading the migrated save again changes nothing', () => {
+    const once = load(
+      { 'weapon:0:0': { level: 4, copies: 2 }, 'weapon:4:3': { level: 9, copies: 1, locked: true }, 'armor:2:2': { level: 3, copies: 0 }, 'weapon:claw:1:1': { level: 2, copies: 5 } },
+      { weapon: 'weapon:4:3', armor: 'armor:2:2' },
+    );
+    const twice = deserialize(serialize(once));
+    expect(twice.gear).toEqual(once.gear);
+    expect(twice.equipped).toEqual(once.equipped);
+    expect(Object.keys(once.gear).sort()).toEqual(['armor:2:2', 'weapon:claw:1:1', 'weapon:staff:4:3', 'weapon:sword:0:0']);
+  });
+
+  it('collisions: higher level wins, then more copies, copies are never summed, a lock is never lost', () => {
+    const a = load({ 'weapon:1:1': { level: 3, copies: 9 }, 'weapon:sword:1:1': { level: 5, copies: 0 } });
+    expect(a.gear['weapon:sword:1:1']).toEqual({ level: 5, copies: 0 });
+    const b = load({ 'weapon:sword:1:1': { level: 5, copies: 0 }, 'weapon:1:1': { level: 3, copies: 9 } }); // order independent
+    expect(b.gear['weapon:sword:1:1']).toEqual({ level: 5, copies: 0 });
+    const c = load({ 'weapon:1:1': { level: 4, copies: 2, locked: true }, 'weapon:sword:1:1': { level: 4, copies: 6 } });
+    expect(c.gear['weapon:sword:1:1']).toEqual({ level: 4, copies: 6, locked: true });
+    expect(Object.keys(c.gear)).toHaveLength(1);
+  });
+
+  it('drops unknown families and out-of-range ids; a dropped equipped weapon becomes empty', () => {
+    const s = load(
+      { 'weapon:bow:1:1': { level: 1, copies: 0 }, 'weapon:sword:7:0': { level: 1, copies: 0 }, 'armor:9:9': { level: 1, copies: 0 }, 'weapon:sword:0:0': { level: 1, copies: 0 } },
+      { weapon: 'weapon:bow:1:1' },
+    );
+    expect(Object.keys(s.gear)).toEqual(['weapon:sword:0:0']);
+    expect(s.equipped.weapon).toBeNull();
+    expect(equippedWeaponFamily(s)).toBe('sword');
+  });
+
+  it('equippedWeaponFamily follows the equipped weapon', () => {
+    const s = newGame(0);
+    expect(equippedWeaponFamily(s)).toBe('sword');
+    s.gear['weapon:claw:2:1'] = { level: 1, copies: 0 };
+    equipGear(s, 'weapon:claw:2:1');
+    expect(equippedWeaponFamily(s)).toBe('claw');
+  });
+
+  it('draws spread weapons evenly over the families without changing rarity odds', () => {
+    const rng = mulberry32(12345);
+    const fam = { sword: 0, staff: 0, claw: 0 };
+    const rar = [0, 0, 0, 0, 0];
+    let weapons = 0;
+    for (let i = 0; i < 30000; i++) {
+      const k = rollGear(rng);
+      if (k.type !== 'weapon') continue;
+      weapons++;
+      fam[k.family!]++;
+      rar[k.rarity]++;
+    }
+    for (const f of WEAPON_FAMILIES) expect(Math.abs(fam[f] / weapons - 1 / 3)).toBeLessThan(0.02);
+    const total = GEAR.rarityWeights.reduce((a, b) => a + b, 0);
+    expect(Math.abs(rar[0] / weapons - GEAR.rarityWeights[0] / total)).toBeLessThan(0.02);
+    // deterministic for a fixed seed
+    const a = [rollGear(mulberry32(7)), rollGear(mulberry32(7))];
+    expect(a[0]).toEqual(a[1]);
+  });
+
+  it('equipBest keeps the equipped family on equal effect and switches only for a strictly better piece', () => {
+    const s = newGame(0);
+    s.gear['weapon:claw:1:0'] = { level: 1, copies: 0 };
+    s.gear['weapon:sword:1:0'] = { level: 1, copies: 0 }; // same rarity/tier/level → same effect
+    s.gear['weapon:staff:1:0'] = { level: 1, copies: 0 };
+    s.equipped.weapon = 'weapon:staff:1:0';
+    equipBest(s);
+    expect(s.equipped.weapon).toBe('weapon:staff:1:0');
+    s.equipped.weapon = 'weapon:claw:1:0';
+    equipBest(s);
+    expect(equippedWeaponFamily(s)).toBe('claw');
+    s.gear['weapon:sword:2:0'] = { level: 1, copies: 0 };
+    equipBest(s);
+    expect(s.equipped.weapon).toBe('weapon:sword:2:0');
   });
 });
 

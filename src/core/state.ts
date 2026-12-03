@@ -1,10 +1,13 @@
 import { Big } from './bignum';
-import { GEAR, SKILLS, STATS, type Rarity, type SkillId, type StatId } from './balance';
+import { GEAR, SKILLS, STATS, WEAPON_FAMILIES, type Rarity, type SkillId, type StatId, type WeaponFamily } from './balance';
+
+export { WEAPON_FAMILIES, type WeaponFamily };
 
 export type GearType = 'weapon' | 'armor';
 
 export interface GearKey {
   type: GearType;
+  family?: WeaponFamily; // weapons only
   rarity: Rarity;
   tier: number; // 0..tiersPerRarity-1
 }
@@ -67,13 +70,48 @@ export interface GameState {
   gemDungeonLevel: number;
 }
 
+/** Weapon ids are `weapon:<family>:<rarity>:<tier>`, armor ids stay `armor:<rarity>:<tier>`. */
 export function gearId(k: GearKey): string {
-  return `${k.type}:${k.rarity}:${k.tier}`;
+  return k.type === 'weapon' ? `weapon:${k.family ?? 'sword'}:${k.rarity}:${k.tier}` : `armor:${k.rarity}:${k.tier}`;
 }
 
+const isFamily = (v: string): v is WeaponFamily => (WEAPON_FAMILIES as readonly string[]).includes(v);
+const isIndex = (v: string, n: number): boolean => /^\d+$/.test(v) && Number(v) < n;
+
+/**
+ * Strict parse of a current or legacy (pre-WPN-02 `weapon:<rarity>:<tier>`) gear id.
+ * Legacy weapons map rarity 0–3 → sword, rarity 4 (the old naginata) → staff. The branch uses the parsed number,
+ * so `weapon:04:1` behaves like `weapon:4:1`; gearId() of the result is the normalized key. Anything malformed → null.
+ */
+export function tryParseGearId(id: string): GearKey | null {
+  const p = id.split(':');
+  const ok = (r: string, t: string) => isIndex(r, 5) && isIndex(t, GEAR.tiersPerRarity);
+  if (p[0] === 'armor' && p.length === 3 && ok(p[1], p[2])) return { type: 'armor', rarity: Number(p[1]) as Rarity, tier: Number(p[2]) };
+  if (p[0] === 'weapon' && p.length === 4 && isFamily(p[1]) && ok(p[2], p[3])) {
+    return { type: 'weapon', family: p[1], rarity: Number(p[2]) as Rarity, tier: Number(p[3]) };
+  }
+  if (p[0] === 'weapon' && p.length === 3 && ok(p[1], p[2])) {
+    const rarity = Number(p[1]);
+    return { type: 'weapon', family: rarity === 4 ? 'staff' : 'sword', rarity: rarity as Rarity, tier: Number(p[2]) };
+  }
+  return null;
+}
+
+/** For ids that were validated on load. */
 export function parseGearId(id: string): GearKey {
-  const [type, r, t] = id.split(':');
-  return { type: type as GearType, rarity: Number(r) as Rarity, tier: Number(t) };
+  return tryParseGearId(id) ?? { type: 'armor', rarity: 0, tier: 0 };
+}
+
+/** Rarity (0–4) of the equipped weapon; 0 when nothing valid is equipped. */
+export function equippedWeaponRarity(s: GameState): number {
+  const id = s.equipped.weapon;
+  return (id && tryParseGearId(id)?.rarity) || 0;
+}
+
+/** Family of the equipped weapon (combat look); a sword when nothing is equipped. */
+export function equippedWeaponFamily(s: GameState): WeaponFamily {
+  const id = s.equipped.weapon;
+  return (id && tryParseGearId(id)?.family) || 'sword';
 }
 
 export function newGame(now = Date.now()): GameState {
@@ -110,18 +148,41 @@ export function serialize(s: GameState): string {
  * Repair gear entries from a save instead of dropping them: dropping could remove an equipped item,
  * while a repaired entry (level clamped to 1..max, bad copies → 0) is harmless and never upgrades for free.
  * `locked` is kept only when it is literally true.
+ *
+ * Ids are also migrated to the canonical form (legacy `weapon:r:t` → `weapon:sword|staff:r:t`) and ids that don't
+ * parse (unknown family, out-of-range rarity/tier, bad type) are dropped. If a legacy entry and a current entry map
+ * to the same id, the one with the higher level wins, then the one with more copies (copies are never summed);
+ * `locked` is kept if either side had it, so a lock is never lost. Already-canonical ids map to themselves, so
+ * loading twice gives the same result.
  */
 function sanitizeGear(raw: unknown): Record<string, OwnedGear> {
   const out: Record<string, OwnedGear> = {};
+  const canonical = new Set<string>(); // ids whose source key was already in the current format
   if (!raw || typeof raw !== 'object') return out;
-  for (const [id, v] of Object.entries(raw as Record<string, unknown>)) {
+  for (const [rawId, v] of Object.entries(raw as Record<string, unknown>)) {
     if (!v || typeof v !== 'object') continue;
+    const key = tryParseGearId(rawId);
+    if (!key) continue;
+    const id = gearId(key);
     const g = v as { level?: unknown; copies?: unknown; locked?: unknown };
     const lv = typeof g.level === 'number' && Number.isFinite(g.level) ? Math.floor(g.level) : 1;
     const cp = typeof g.copies === 'number' && Number.isFinite(g.copies) && g.copies >= 0 ? Math.floor(g.copies) : 0;
     const item: OwnedGear = { level: Math.min(GEAR.maxLevel, Math.max(1, lv)), copies: cp };
     if (g.locked === true) item.locked = true;
+    const prev = out[id];
+    if (prev) {
+      const isCanon = rawId === id;
+      const wasCanon = canonical.has(id);
+      const keepNew =
+        item.level !== prev.level ? item.level > prev.level : item.copies !== prev.copies ? item.copies > prev.copies : isCanon && !wasCanon;
+      const winner = keepNew ? item : prev;
+      if (item.locked || prev.locked) winner.locked = true;
+      out[id] = winner;
+      if (isCanon) canonical.add(id);
+      continue;
+    }
     out[id] = item;
+    if (rawId === id) canonical.add(id);
   }
   return out;
 }
@@ -134,7 +195,9 @@ export function deserialize(raw: string, now = Date.now()): GameState {
   const equipped = { ...base.equipped };
   for (const slot of ['weapon', 'armor'] as const) {
     const id = (d.equipped as Record<string, unknown> | undefined)?.[slot];
-    equipped[slot] = typeof id === 'string' && Object.hasOwn(gear, id) && id.split(':')[0] === slot ? id : null;
+    const key = typeof id === 'string' ? tryParseGearId(id) : null; // legacy weapon ids map to their new id
+    const cid = key ? gearId(key) : null;
+    equipped[slot] = cid !== null && key!.type === slot && Object.hasOwn(gear, cid) ? cid : null;
   }
   return {
     ...base,

@@ -14,10 +14,11 @@ import {
   type DungeonKind,
 } from '../core/dungeon';
 import { rollDaily } from '../core/quests';
+import { tryParseGearId } from '../core/state';
 import { store } from '../game/store';
 import { PLACES, placeFor, type Ambient, type Place } from './BootScene';
 import { Backdrop } from './backdrop';
-import { HEAVY_MOVES, HERO_SWINGS, POSES, Stickman, type HeadKind, type HeavyMove, type WeaponKind } from './stickman';
+import { FAMILY_SWINGS, FAMILY_WEAPON, HEAVY_MOVES, HERO_SWINGS, POSES, Stickman, type HeadKind, type HeavyMove, type HeroFamily, type WeaponKind } from './stickman';
 import { Ragdoll } from './ragdoll';
 import { FxPool } from './fxPool';
 
@@ -55,7 +56,20 @@ const HERO_COLOR = 0x182236; // deep indigo from the character sheet
 /** Enemy body colours by kind, taken from the enemy sheet. */
 const ENEMY_COLOR = { jingasa: 0x403331, mask: 0x223b40, kabuto: 0x312f47, oni: 0x492e3d } as const;
 const HERO_GLOW = 0xeaf6ff; // pale katana trail
+/** Swing-trail colour per weapon family (sword blue-grey, staff pale teal, claw rust). */
+const FAMILY_GLOW: Record<HeroFamily, number> = { sword: HERO_GLOW, staff: 0xb4e3d2, claw: 0xe6a79b };
 const AURA_SCALE = 1.9 * (1.23 / 1.55); // killing-intent flame stamp (128 px frame) around the hero
+interface WeaponLook {
+  family: HeroFamily;
+  rarity: number;
+}
+// strike-mark stamp options, built once (no per-hit allocation)
+const STAFF_DY = [-9, 9];
+const STAFF_SMALL = STAFF_DY.map((dy) => ({ s: 0.6, sy: 0.3, to: 0.7, a: 0.7, dur: 240, depth: 22, flip: dy < 0 }));
+const STAFF_BIG = STAFF_DY.map((dy) => ({ s: 0.85, sy: 0.3, to: 1, a: 0.7, dur: 240, depth: 22, flip: dy < 0 }));
+const CLAW_DY = [-8, 0, 8];
+const CLAW_SMALL = { s: 2, sy: 0.8, to: 2.5, a: 0.85, dur: 220, depth: 22 };
+const CLAW_BIG = { s: 2.6, sy: 0.8, to: 3.2, a: 0.85, dur: 220, depth: 22 };
 const INK = 0x1c1a22; // brush-stroke ink
 const RAGE_COLOR = 0x5c0012; // killing intent: blood-dark body
 const RAGE_GLOW = 0xff5a5a;
@@ -171,6 +185,10 @@ export class BattleScene extends Phaser.Scene {
   private ambient = new Map<Ambient, Phaser.GameObjects.Particles.ParticleEmitter>();
   private dungeon: DungeonRun | null = null;
   private swingIdx = 0;
+  /** Weapon look shown now (so a re-apply only touches the rig when it changed). */
+  private shownLook: WeaponLook | null = null;
+  /** Look of the basic-attack sequence in progress (dash start..follow-through end); skills must not redraw the weapon meanwhile. */
+  private seqLook: WeaponLook | null = null;
   private combo = 0;
   private comboTimer = 0;
   private rng = Math.random;
@@ -425,14 +443,14 @@ export class BattleScene extends Phaser.Scene {
   }
 
   /** One ink stamp from the 'ink' atlas: pops in, then fades (pooled). */
-  private inkStamp(x: number, y: number, frame: string, tint: number, o: { s: number; to?: number; a?: number; ang?: number; dur?: number; sy?: number; depth?: number; flip?: boolean }): void {
+  private inkStamp(x: number, y: number, frame: string, tint: number, o: { s: number; to?: number; a?: number; ang?: number; dur?: number; sy?: number; depth?: number; flip?: boolean }, ang?: number): void {
     const t = this.tinted('ink', frame, tint);
     const img = this.fx
       .acquire(x, y, t.key, t.frame)
       .setDepth(o.depth ?? 20)
       .setTint(tint)
       .setAlpha(o.a ?? 0.9)
-      .setAngle(o.ang ?? 0)
+      .setAngle(ang ?? o.ang ?? 0)
       .setFlipY(!!o.flip)
       .setScale(o.s, o.sy ?? o.s);
     const to = o.to ?? o.s * 1.4;
@@ -849,9 +867,12 @@ export class BattleScene extends Phaser.Scene {
     const natural = plan.reduce((a, p) => a + (p.heavy ? HEAVY_GAP : LIGHT_GAP), 0);
     const k = Math.min(1, ((1 / h.aspd) * 900) / natural);
     const seq = ++this.attackSeq;
+    const look = this.equippedLook(); // this sequence keeps this look even if gear changes or a skill is cast meanwhile
+    this.seqLook = look;
+    this.applyLook(look);
     let at = 0;
     plan.forEach((p, i) => {
-      this.time.delayedCall(at, () => this.dashStrike(p.t, p.dmg, roll.crit, p.heavy, k, seq, i === plan.length - 1));
+      this.time.delayedCall(at, () => this.dashStrike(p.t, p.dmg, roll.crit, p.heavy, k, seq, i === plan.length - 1, look));
       at += (p.heavy ? HEAVY_GAP : LIGHT_GAP) * k;
     });
   }
@@ -923,15 +944,57 @@ export class BattleScene extends Phaser.Scene {
     this.tweens.add({ targets: s, scale: 2.2, angle: 90, duration: 90, yoyo: true, ease: 'Quad.Out', onComplete: () => this.fx.release(s) });
   }
 
+  /** Family and rarity of the equipped weapon, parsed once (a sword when nothing valid is equipped). */
+  private equippedLook(): WeaponLook {
+    const id = store.state.equipped.weapon;
+    const key = id ? tryParseGearId(id) : null;
+    return { family: key?.type === 'weapon' ? (key.family ?? 'sword') : 'sword', rarity: key?.rarity ?? 0 };
+  }
+
+  /** The sequence that owns `look` is over (or cancelled): hand the weapon back to the current gear. */
+  private endSeqLook(look: WeaponLook): void {
+    if (this.seqLook !== look) return;
+    this.seqLook = null;
+    this.applyLook(this.equippedLook());
+  }
+
+  /** Show `look`'s weapon on the hero (and its trail colour unless raging). */
+  private applyLook(look: WeaponLook): void {
+    const cur = this.shownLook;
+    if (!cur || cur.family !== look.family || cur.rarity !== look.rarity) {
+      this.hero.setWeapon(FAMILY_WEAPON[look.family], look.family === 'staff' && look.rarity >= 4);
+      this.shownLook = look;
+    }
+    if (this.rageLeft <= 0) this.hero.setGlow(FAMILY_GLOW[look.family]);
+  }
+
+  /** Family-specific strike marks on top of the shared slash: staff = double teal arc, claw = three rust lines. */
+  private familyMark(x: number, y: number, family: HeroFamily, f: 1 | -1, big: boolean): void {
+    if (family === 'staff') {
+      const o = big ? STAFF_BIG : STAFF_SMALL;
+      for (let i = 0; i < STAFF_DY.length; i++) this.inkStamp(x, y + STAFF_DY[i], 'sweep', 0x7fb5a5, o[i], f * -8);
+    } else if (family === 'claw') {
+      const o = big ? CLAW_BIG : CLAW_SMALL;
+      for (let i = 0; i < CLAW_DY.length; i++) this.inkStamp(x + CLAW_DY[i] * 0.4, y + CLAW_DY[i], 'fiber', 0xb5645a, o, f * 28);
+    }
+  }
+
   /**
    * Dash to the target leaving afterimages, then a light swing or a heavy move with
    * anticipation, squash & stretch and a bigger impact. The last strike walks home.
    */
-  private dashStrike(target: Enemy, dmg: Big, crit: boolean, heavy: boolean, k: number, seq: number, last: boolean): void {
-    if (this.heroDead) return;
+  private dashStrike(target: Enemy, dmg: Big, crit: boolean, heavy: boolean, k: number, seq: number, last: boolean, look: WeaponLook): void {
+    if (this.heroDead) {
+      this.endSeqLook(look);
+      return;
+    }
+    this.applyLook(look); // a skill cast mid-combo may have swapped the drawn weapon: restore this sequence's
     const t = target.dead ? this.frontEnemy() : target;
     if (!t || !this.inReach(t)) {
-      if (last) this.returnHome(seq);
+      if (last) {
+        this.returnHome(seq);
+        this.endSeqLook(look);
+      }
       return;
     }
     const move: HeavyMove | null = heavy ? HEAVY_ORDER[this.heavyIdx++ % HEAVY_ORDER.length] : null;
@@ -947,7 +1010,8 @@ export class BattleScene extends Phaser.Scene {
 
     // wind-up: light swings barely have one, heavy moves coil up first (anticipation)
     const windMs = move ? 120 * k : 0;
-    const poses = move ? HEAVY_MOVES[move] : HERO_SWINGS[this.swingIdx++ % HERO_SWINGS.length];
+    const swings = FAMILY_SWINGS[look.family];
+    const poses = move ? HEAVY_MOVES[move] : swings[this.swingIdx++ % swings.length];
     this.hero.play(
       [
         [poses[0], Math.max(35, dashMs, windMs) + 5 * k],
@@ -985,12 +1049,15 @@ export class BattleScene extends Phaser.Scene {
     }
 
     const impactAt = Math.max(dashMs, windMs) + (move ? 55 : 40) * k;
+    // the pose set ends after wind-up + strike + follow-through; only then may the weapon change
+    if (last) this.time.delayedCall(Math.max(35, dashMs, windMs) + 5 * k + (move ? 60 + 170 : 45 + 90) * k + 20, () => this.endSeqLook(look));
     this.time.delayedCall(impactAt, () => {
       const v = t.dead ? this.frontEnemy() : t;
       if (!v || this.heroDead) return;
       const c = this.chest(v);
       const finishing = !!move && !v.boss && this.aliveEnemies().length === 1 && v.hp.cmp(dmg) <= 0;
       this.cutLine(c.x, c.y, crit || !!move, crit ? 0xffd23f : move ? 0xffb38a : 0xffffff);
+      this.familyMark(c.x, c.y, look.family, f, crit || !!move);
       const fx: HitFx = !move
         ? {}
         : move === 'kick'
@@ -1132,6 +1199,7 @@ export class BattleScene extends Phaser.Scene {
     }
     const targets = this.aliveEnemies().filter((e) => e.root.x > 20 && e.root.x < VIEW_W - 20);
     if (!front || targets.length === 0) return false;
+    if (!this.seqLook) this.applyLook(this.equippedLook()); // never swap the weapon under a swing in progress
     const dmg = skillDamage(store.state, h, id);
 
     if (id === 'slash') {
@@ -1338,7 +1406,7 @@ export class BattleScene extends Phaser.Scene {
         if (this.rageLeft <= 0) {
           store.battle.rageActive = false;
           this.hero.tint = null;
-          this.hero.setGlow(HERO_GLOW);
+          this.hero.setGlow(FAMILY_GLOW[this.shownLook?.family ?? 'sword']);
           this.tweens.add({ targets: this.rageAura, alpha: 0, duration: 200 });
         }
       }

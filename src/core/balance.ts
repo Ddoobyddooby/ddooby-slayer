@@ -78,15 +78,25 @@ export const IDLE = {
 
 export type Rarity = 0 | 1 | 2 | 3 | 4;
 export const RARITY_NAMES = ['일반', '고급', '희귀', '영웅', '전설'] as const;
-/** Base names per rarity (GEAR-ART-02): one per icon shape. Tier is appended as a number. */
+/** Weapon families (WPN-02). Same stats per rarity/tier/level; only name, icon and combat look differ. */
+export const WEAPON_FAMILIES = ['sword', 'staff', 'claw'] as const;
+export type WeaponFamily = (typeof WEAPON_FAMILIES)[number];
+export const FAMILY_NAMES: Record<WeaponFamily, string> = { sword: '검', staff: '봉', claw: '클로' };
+
+/** Base names per rarity: one per icon shape. Tier is appended as a number. */
 export const GEAR_BASE_NAMES = {
-  weapon: ['철제 쿠나이', '대나무 닌자도', '물결 카타나', '자운 쌍검', '금월 나기나타'],
+  weapon: {
+    sword: ['먹철 단검', '대나무 닌자도', '물결 카타나', '자운 쌍검', '월백 태도'],
+    staff: ['참나무 봉', '청죽봉', '파문 철봉', '자운 철장', '금월 나기나타'],
+    claw: ['삼베 철조', '청죽 손갈퀴', '파문 강철조', '자운 쌍조', '금월 용조'],
+  },
   armor: ['삼베 닌자복', '초록 경갑', '파문 흉갑', '자운 사무라이 갑주', '금월 대갑'],
 } as const;
 
-/** "물결 카타나 3" — tier is 0-based in the key, 1-based in the name. */
-export function gearName(k: { type: 'weapon' | 'armor'; rarity: number; tier: number }): string {
-  return `${GEAR_BASE_NAMES[k.type][k.rarity]} ${k.tier + 1}`;
+/** "물결 카타나 3" — tier is 0-based in the key, 1-based in the name. A weapon without a family reads as a sword. */
+export function gearName(k: { type: 'weapon' | 'armor'; family?: WeaponFamily; rarity: number; tier: number }): string {
+  const base = k.type === 'weapon' ? GEAR_BASE_NAMES.weapon[k.family ?? 'sword'][k.rarity] : GEAR_BASE_NAMES.armor[k.rarity];
+  return `${base} ${k.tier + 1}`;
 }
 
 export const RARITY_COLORS = ['#b8c0cc', '#5fd068', '#4aa3ff', '#b46bff', '#ffb02e'] as const;

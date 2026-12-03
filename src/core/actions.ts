@@ -1,4 +1,4 @@
-import { GEAR, STAGE, type Rarity, type SkillId, type StatId } from './balance';
+import { GEAR, STAGE, WEAPON_FAMILIES, type Rarity, type SkillId, type StatId } from './balance';
 import type { Big } from './bignum';
 import {
   affordableLevels,
@@ -52,6 +52,8 @@ export function rollGear(rng: Rng): GearKey {
   const type: GearType = rng() < 0.5 ? 'weapon' : 'armor';
   const rarity = rollRarity(rng);
   const tier = Math.floor(rng() * GEAR.tiersPerRarity);
+  // weapon family is uniform and independent of rarity (rarity odds are unchanged)
+  if (type === 'weapon') return { type, family: WEAPON_FAMILIES[Math.floor(rng() * WEAPON_FAMILIES.length)], rarity, tier };
   return { type, rarity, tier };
 }
 

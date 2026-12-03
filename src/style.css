@@ -794,6 +794,12 @@ h3 {
   font-size: 12px;
   color: var(--text);
 }
+.gear .gt em {
+  margin-left: 3px;
+  font-size: 9px;
+  font-style: normal;
+  color: var(--dim);
+}
 .gear .gl {
   position: absolute;
   bottom: 2px;
@@ -1167,12 +1173,6 @@ h3 {
 #panel.pgear .gacha small {
   display: none;
 }
-@container (min-height: 360px) {
-  #panel.pgear .gacha small {
-    display: block;
-    font-size: 10px;
-  }
-}
 #panel.pgear .gacha {
   padding: 4px 10px;
 }
@@ -1386,6 +1386,57 @@ h3 {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
+/* WPN-02: weapon family chips (전체/검/봉/클로) under the type radios; the whole label is the touch target */
+.gfam {
+  display: flex;
+  gap: 3px;
+  margin: 0 0 4px;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+.gfam legend {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.gchip {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+}
+.gchip input {
+  position: absolute;
+  inset: -5px -1px; /* hit area ~10px taller than the visible chip */
+  width: calc(100% + 2px);
+  height: calc(100% + 10px);
+  opacity: 0;
+  margin: 0;
+  cursor: pointer;
+}
+.gchip span {
+  display: block;
+  padding: 2px 0;
+  text-align: center;
+  font-size: 11px;
+  background: var(--ico-bg);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  color: var(--dim);
+  white-space: nowrap;
+}
+.gchip input:checked + span {
+  background: color-mix(in srgb, var(--accent) 12%, var(--paper));
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 700;
+}
+.gchip input:focus-visible + span {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
 .glist {
   flex: 1;
   min-height: 0;
@@ -1430,36 +1481,43 @@ h3 {
 
 /* ---- 낮은 높이 대응 (뷰포트가 아니라 컨테이너 기준, 전투 영역은 그대로) ---- */
 /* 장비 탭 전체: 프레임(두루마리 안쪽) 높이가 낮을 때 소환 박스·하단 버튼·여백을 줄인다 */
-@container (max-height: 300px) {
-  #panel.pgear {
-    padding: 18px 8px 6px;
-    gap: 4px 10px;
-  }
-  #panel.pgear .gacha {
-    padding: 3px 8px;
-  }
-  #panel.pgear .gbtns .buy {
-    padding: 1px 8px;
-    font-size: 12px;
-  }
-  #panel.pgear .gbtns .buy .cost {
-    font-size: 11px;
-  }
-  .gleft,
-  .gright {
-    padding: 4px 5px 3px;
-  }
-  .gfoot .mini {
-    padding: 4px 0;
-  }
-  .gfilter {
-    margin-bottom: 3px;
-  }
-  .gradio span {
-    padding: 2px 0;
-    font-size: 11px;
-  }
+/* 장비 탭 압축(소환 박스·하단 버튼·여백)은 모든 높이에 적용: 높이에 따라 모드를 바꾸면 경계에서 목록이 줄어드는 역전이 생긴다(WPN-02 fix2) */
+#panel.pgear {
+  padding: 18px 8px 6px;
+  gap: 4px 10px;
 }
+#panel.pgear .gacha {
+  padding: 3px 8px;
+}
+#panel.pgear .gbtns .buy {
+  padding: 1px 8px;
+  font-size: 12px;
+}
+#panel.pgear .gbtns .buy .cost {
+  font-size: 11px;
+}
+.gleft,
+.gright {
+  padding: 4px 5px 3px;
+}
+.gfoot .mini {
+  padding: 4px 0;
+}
+.gfilter {
+  margin-bottom: 3px;
+}
+.gfam {
+  margin-bottom: 3px;
+}
+.gchip span {
+  padding: 1px 0;
+  font-size: 10px;
+}
+.gradio span {
+  padding: 2px 0;
+  font-size: 11px;
+}
+
 /* 슬롯 칸(.gstage)이 낮으면 슬롯을 '원 + 오른쪽 글자'로 눕히고 크기를 칸 높이에 비례해 줄인다 */
 @container gs (max-height: 115px) {
   .gslot {
@@ -1500,3 +1558,49 @@ h3 {
     display: none;
   }
 }
+
+/* WPN-02 fix2: 소환 줄과 하단 버튼을 한 줄로 합치고 '보유 장비' 제목을 접는 통합 배치도 항상 적용(단조 증가 보장) */
+#panel.pgear {
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: 3px 10px;
+}
+#panel.pgear > .gacha {
+  grid-column: 1;
+  grid-row: 1;
+  padding: 2px 4px;
+  justify-content: center;
+}
+#panel.pgear > .gacha > div:first-child {
+  display: none;
+}
+#panel.pgear > .gacha .gbtns {
+  width: 100%;
+}
+#panel.pgear > .gacha .gbtns .buy {
+  flex: 1;
+  min-width: 0;
+  padding: 1px 4px;
+  flex-direction: row; /* 이름과 가격을 한 줄로 */
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+#panel.pgear > .gfoot {
+  grid-column: 2;
+  grid-row: 1;
+  gap: 5px;
+}
+#panel.pgear > .gfoot .mini {
+  padding: 3px 0;
+  font-size: 12px;
+}
+#panel.pgear > .gleft {
+  grid-row: 2;
+}
+#panel.pgear > .gright {
+  grid-row: 2;
+}
+.gright h4 {
+  display: none;
+}
+

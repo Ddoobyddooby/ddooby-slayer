@@ -28,7 +28,7 @@ export interface Pose {
   w: number; // weapon, relative to front forearm
 }
 
-export type WeaponKind = 'sword' | 'katana' | 'kunai' | 'kanabo' | 'club' | 'spear' | 'axe' | 'none';
+export type WeaponKind = 'sword' | 'katana' | 'kunai' | 'kanabo' | 'club' | 'spear' | 'axe' | 'staff' | 'claw' | 'none';
 export type HeadKind = 'hood' | 'mask' | 'jingasa' | 'kabuto' | 'scarf' | 'plain' | 'spiky' | 'horns';
 export type Mode = 'idle' | 'run' | 'ko';
 
@@ -110,6 +110,53 @@ export const HERO_SWINGS: Pose[][] = [
   ],
 ];
 
+/** Light-swing sets per hero weapon family: [windup, strike, follow-through] x 3 (same keyframe timing for all). */
+const STAFF_SWINGS: Pose[][] = [
+  // wide sweep
+  [
+    pose({ lean: -4, aF: -45, eF: 60, w: -15, lF: 28, kF: -14, lB: -26 }),
+    pose({ lean: 22, hipY: 5, aF: 100, eF: 0, w: 40, lF: 46, kF: -22, lB: -38, kB: -12 }),
+    pose({ lean: 16, hipY: 4, aF: 125, eF: -10, w: 60, lF: 44, kF: -20, lB: -36, kB: -12 }),
+  ],
+  // spin in front of the body
+  [
+    pose({ lean: -6, aF: 150, eF: 0, w: -25, lF: 24, lB: -22 }),
+    pose({ lean: 18, hipY: 4, aF: 55, eF: 25, w: -15, lF: 42, kF: -18, lB: -34, kB: -10 }),
+    pose({ lean: 12, hipY: 4, aF: 25, eF: 30, w: 10, lF: 40, kF: -18, lB: -32, kB: -10 }),
+  ],
+  // two-handed straight thrust
+  [
+    pose({ lean: -14, hipY: 6, aF: -20, eF: 110, w: 0, lF: 34, kF: -30, lB: -30, kB: -14 }),
+    pose({ lean: 34, hipY: 8, aF: 85, eF: 5, w: 0, lF: 62, kF: -18, lB: -48, kB: -4 }),
+    pose({ lean: 26, hipY: 6, aF: 80, eF: 10, w: 0, lF: 58, kF: -20, lB: -44, kB: -6 }),
+  ],
+];
+
+const CLAW_SWINGS: Pose[][] = [
+  // front-hand rake
+  [
+    pose({ lean: -6, aF: -35, eF: 75, w: -20, aB: -30, eB: 70, lF: 26, lB: -24 }),
+    pose({ lean: 24, hipY: 4, aF: 105, eF: 10, w: 35, aB: -50, eB: 60, lF: 44, kF: -16, lB: -36 }),
+    pose({ lean: 18, hipY: 4, aF: 125, eF: 0, w: 50, aB: -50, eB: 60, lF: 42, kF: -16, lB: -34 }),
+  ],
+  // back-hand cross
+  [
+    pose({ lean: -8, aF: 10, eF: 100, w: 0, aB: -40, eB: 80, lF: 28, lB: -26 }),
+    pose({ lean: 22, hipY: 4, aF: -20, eF: 100, w: 0, aB: 100, eB: 10, lF: 44, kF: -16, lB: -36 }),
+    pose({ lean: 16, hipY: 4, aF: -20, eF: 100, w: 0, aB: 125, eB: 0, lF: 42, kF: -16, lB: -34 }),
+  ],
+  // both hands cross to finish
+  [
+    pose({ lean: -12, hipY: 5, aF: -30, eF: 90, w: -10, aB: -40, eB: 90, lF: 32, kF: -24, lB: -30 }),
+    pose({ lean: 30, hipY: 7, aF: 95, eF: 20, w: 20, aB: 85, eB: 25, lF: 58, kF: -20, lB: -44 }),
+    pose({ lean: 24, hipY: 6, aF: 110, eF: 15, w: 25, aB: 100, eB: 15, lF: 54, kF: -20, lB: -42 }),
+  ],
+];
+
+export type HeroFamily = 'sword' | 'staff' | 'claw';
+export const FAMILY_SWINGS: Record<HeroFamily, Pose[][]> = { sword: HERO_SWINGS, staff: STAFF_SWINGS, claw: CLAW_SWINGS };
+export const FAMILY_WEAPON: Record<HeroFamily, WeaponKind> = { sword: 'sword', staff: 'staff', claw: 'claw' };
+
 export type HeavyMove = 'jump' | 'thrust' | 'kick' | 'rise';
 
 /**
@@ -165,6 +212,7 @@ interface Joints {
   ftF: [number, number];
   wTip: [number, number];
   wAng: number;
+  wAngB: number;
 }
 
 export class Stickman {
@@ -192,6 +240,7 @@ export class Stickman {
   private trail: TrailSample[] = [];
   private prevPose: Pose | null = null;
   private koSeed = Math.random() * 10;
+  private blade = false;
   /** Local hitstop: while > 0 the rig holds its pose and trembles. */
   private freezeMs = 0;
   // head-space axes, refreshed each draw (see hX / hY)
@@ -400,6 +449,8 @@ export class Stickman {
       });
     }
     const b = Math.sin(c / 380);
+    if (this.style.weapon === 'staff') return pose({ lean: 8, hipY: b * 1.5 + 2, aF: 30 + b * 3, eF: 60, w: 30, lF: 24, kF: -16, lB: -20, kB: -8 });
+    if (this.style.weapon === 'claw') return pose({ lean: 8, hipY: b * 1.5 + 2, aB: -30 + b * 4, eB: 70, aF: 40 + b * 3, eF: 60, w: 0, lF: 24, kF: -16, lB: -20, kB: -8 });
     return pose({ hipY: b * 1.5 + 1, aB: -20 + b * 4, aF: 35 + b * 3, lean: 6 + b * 1.5 });
   }
 
@@ -423,7 +474,38 @@ export class Stickman {
     const ftF = dir(p.lF + p.kF, LL, knF);
     const wAng = p.aF + p.eF + p.w;
     const wTip = dir(wAng, this.weaponLen(), hdF);
-    return { hip, sh, head, elB, hdB, elF, hdF, knB, ftB, knF, ftF, wTip, wAng };
+    if (this.style.weapon === 'staff') this.gripBack(sh, hdF, wTip, elB, hdB);
+    return { hip, sh, head, elB, hdB, elF, hdF, knB, ftB, knF, ftF, wTip, wAng, wAngB: p.aB + p.eB + 15 };
+  }
+
+  /** Staff: the back hand rides the shaft (two-bone IK from the shoulder), so poses only drive the front arm. */
+  private gripBack(sh: [number, number], hdF: [number, number], tip: [number, number], elB: [number, number], hdB: [number, number]): void {
+    const ux = tip[0] - hdF[0];
+    const uy = tip[1] - hdF[1];
+    const ul = Math.hypot(ux, uy) || 1;
+    const tx = hdF[0] - (ux / ul) * 26;
+    const ty = hdF[1] - (uy / ul) * 26;
+    const dx = tx - sh[0];
+    const dy = ty - sh[1];
+    const dist = Math.min(Math.max(Math.hypot(dx, dy), Math.abs(UA - LA) + 0.5), UA + LA - 0.5);
+    const base = Math.atan2(dy, dx);
+    const off = Math.acos(Math.max(-1, Math.min(1, (UA * UA + dist * dist - LA * LA) / (2 * UA * dist))));
+    const y1 = Math.sin(base + off);
+    const y2 = Math.sin(base - off);
+    const a = y1 > y2 ? base + off : base - off; // elbow dips down
+    elB[0] = sh[0] + Math.cos(a) * UA;
+    elB[1] = sh[1] + Math.sin(a) * UA;
+    const hx = tx - elB[0];
+    const hy = ty - elB[1];
+    const hl = Math.hypot(hx, hy) || 1;
+    hdB[0] = elB[0] + (hx / hl) * LA;
+    hdB[1] = elB[1] + (hy / hl) * LA;
+  }
+
+  /** Swap the hero's weapon drawing (family change takes effect on the next draw). `blade` = crescent head on a staff. */
+  setWeapon(kind: WeaponKind, blade = false): void {
+    this.style.weapon = kind;
+    this.blade = blade;
   }
 
   private weaponLen(): number {
@@ -442,6 +524,10 @@ export class Stickman {
         return 62;
       case 'axe':
         return 46;
+      case 'staff':
+        return 60;
+      case 'claw':
+        return 18;
       default:
         return 0;
     }
@@ -514,6 +600,7 @@ export class Stickman {
     // back limbs first (a tone lighter and greyer = depth)
     chain(back, j.hip, j.knB, j.ftB);
     chain(back, j.sh, j.elB, j.hdB);
+    if (st.weapon === 'claw') this.drawClaw(g, j.hdB, j.wAngB, mono ? col : undefined, true);
 
     if (st.cape >= 0) this.drawCape(g, j, mono, col);
 
@@ -762,6 +849,53 @@ export class Stickman {
     }
   }
 
+  /** Crescent strip along (ux,uy) from (ox,oy): outer edge bulges `h` toward (px,py), inner edge `inner`*h. No allocations. */
+  private crescent(g: Phaser.GameObjects.Graphics, ox: number, oy: number, ux: number, uy: number, px: number, py: number, len: number, h: number, inner: number, color: number): void {
+    g.fillStyle(color, 1);
+    const N = 6;
+    let ax = ox;
+    let ay = oy;
+    let bx = ox;
+    let by = oy;
+    for (let i = 1; i <= N; i++) {
+      const t = i / N;
+      const w = Math.sin(Math.PI * t);
+      const cx = ox + ux * len * t;
+      const cy = oy + uy * len * t;
+      const ox2 = cx + px * h * w;
+      const oy2 = cy + py * h * w;
+      const ix = cx + px * h * inner * w;
+      const iy = cy + py * h * inner * w;
+      g.fillTriangle(ax, ay, bx, by, ox2, oy2);
+      g.fillTriangle(bx, by, ix, iy, ox2, oy2);
+      ax = ox2;
+      ay = oy2;
+      bx = ix;
+      by = iy;
+    }
+  }
+
+  /** Wrist guard + three short steel prongs fanning out along `ang` (degrees, same frame as the poses). */
+  private drawClaw(g: Phaser.GameObjects.Graphics, hand: [number, number], ang: number, override: number | undefined, back: boolean): void {
+    const f = this.style.facing;
+    const ux = Math.sin(ang * D2R) * f;
+    const uy = Math.cos(ang * D2R);
+    const px = -uy * f;
+    const py = ux * f;
+    g.fillStyle(override ?? 0x4a3a34, 1);
+    g.fillCircle(hand[0], hand[1], 4.4);
+    const steel = override ?? (back ? 0xaab4ba : 0xe1e8ec);
+    g.fillStyle(steel, 1);
+    for (let k = -1; k <= 1; k++) {
+      const bx = hand[0] + px * k * 3.4 + ux * 2;
+      const by = hand[1] + py * k * 3.4 + uy * 2;
+      const len = k === 0 ? 20 : 17;
+      const tx = bx + ux * len + px * k * 3;
+      const ty = by + uy * len + py * k * 3;
+      g.fillTriangle(bx + px * 1.4, by + py * 1.4, bx - px * 1.4, by - py * 1.4, tx, ty);
+    }
+  }
+
   private drawWeapon(g: Phaser.GameObjects.Graphics, j: Joints, override?: number): void {
     const st = this.style;
     if (st.weapon === 'none') return;
@@ -849,6 +983,27 @@ export class Stickman {
         g.fillTriangle(tx + ux * 15, ty + uy * 15, tx + px * 4.2, ty + py * 4.2, tx - px * 4.2, ty - py * 4.2);
         break;
       }
+      case 'staff': {
+        // long two-handed shaft: ~44 behind the front hand, ~60 ahead; brass ferrules; legendary = crescent blade
+        const ux = (tx - bx) / 60;
+        const uy = (ty - by) / 60;
+        g.lineStyle(4.2, override ?? 0x8a6a4a, 1);
+        g.lineBetween(bx - ux * 44, by - uy * 44, tx, ty);
+        g.fillStyle(override ?? 0x56806f, 1);
+        g.fillCircle(bx - ux * 44, by - uy * 44, 2.6);
+        g.fillCircle(tx, ty, 2.6);
+        g.lineStyle(3, override ?? 0x56806f, 1);
+        g.lineBetween(bx + ux * 4 - px * 2.5, by + uy * 4 - py * 2.5, bx + ux * 4 + px * 2.5, by + uy * 4 + py * 2.5);
+        if (this.blade) {
+          // curved half-moon head: a dark under-crescent, then pale steel on top
+          this.crescent(g, tx - ux * 12, ty - uy * 12, ux, uy, px, py, 28, 21, 0.3, override ?? 0x2d3a44);
+          this.crescent(g, tx - ux * 11, ty - uy * 11, ux, uy, px, py, 26, 18, 0.34, override ?? 0xe3ecef);
+        }
+        break;
+      }
+      case 'claw':
+        this.drawClaw(g, j.hdF, j.wAng, override, false);
+        break;
       case 'axe': {
         g.lineStyle(6, override ?? 0x4a2f1b, 1);
         g.lineBetween(bx, by, tx, ty);

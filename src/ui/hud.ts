@@ -1,5 +1,5 @@
 import { Big } from '../core/bignum';
-import { GEAR, RARITY_COLORS, RARITY_NAMES, SKILLS, gearName, STAGE, STATS, type SkillId, type StatId } from '../core/balance';
+import { FAMILY_NAMES, GEAR, RARITY_COLORS, RARITY_NAMES, SKILLS, WEAPON_FAMILIES, gearName, STAGE, STATS, type SkillId, type StatId, type WeaponFamily } from '../core/balance';
 import {
   canUpgradeAnyGear,
   drawGear,
@@ -199,7 +199,7 @@ function render(): void {
   const listTop = oldList?.scrollTop ?? 0;
   // keyboard focus on a filter radio: restore it only if that very node gets replaced by this render
   const focused = document.activeElement as HTMLElement | null;
-  const radioFocus = focused?.matches?.('#panel .gfilter input') ? (focused as HTMLInputElement).value : null;
+  const radioFocus = focused?.matches?.('#panel .gfilter input, #panel .gfam input') ? (focused as HTMLInputElement) : null;
   patchPanel(panel, renderers[tab]());
   if (tab === 'gear') {
     // the owned list is replaced whenever a card changes: keep its scroll (or jump to top after a filter change)
@@ -207,7 +207,7 @@ function render(): void {
     if (list) list.scrollTop = gearScrollReset ? 0 : listTop;
     gearScrollReset = false;
     if (radioFocus && focused && !focused.isConnected) {
-      panel.querySelector<HTMLInputElement>(`.gfilter input[value="${radioFocus}"]`)?.focus();
+      panel.querySelector<HTMLInputElement>(`input[name="${radioFocus.name}"][value="${radioFocus.value}"]`)?.focus();
     }
   }
 }
@@ -395,8 +395,13 @@ function showDungeonResult(r: DungeonResult): void {
 
 // GEAR-ART-02: type × rarity icons, bundled with hashed URLs and decoded up front so cards never flash empty
 const GEAR_ICONS = import.meta.glob('../assets/gear/*.webp', { eager: true, query: '?url', import: 'default' }) as Record<string, string>;
-function gearIconUrl(type: string, rarity: number): string {
-  return GEAR_ICONS[`../assets/gear/${type}-r${rarity}.webp`] ?? '';
+function gearIconUrl(k: GearKey): string {
+  const name = k.type === 'weapon' ? `weapon-${k.family ?? 'sword'}` : 'armor';
+  return GEAR_ICONS[`../assets/gear/${name}-r${k.rarity}.webp`] ?? '';
+}
+/** "무기 · 검" style kind text for a piece: weapons carry their family. */
+function gearKindLabel(k: GearKey, sep: string): string {
+  return k.type === 'weapon' ? `무기${sep}${FAMILY_NAMES[k.family ?? 'sword']}` : '방어구';
 }
 // An <img> that fails to load hides itself and reveals the SVG symbol under it. The failed URL is remembered and
 // gearCard() renders `nofx` from the start, so the template keeps matching the DOM (patchPanel's isEqualNode would
@@ -423,7 +428,7 @@ for (const url of Object.values(GEAR_ICONS)) {
 }
 
 function gearIconHtml(k: GearKey): string {
-  const url = gearIconUrl(k.type, k.rarity);
+  const url = gearIconUrl(k);
   return `<span class="gi${failedIcons.has(url) ? ' nofx' : ''}"><span class="gfb">${sym(k.type === 'weapon' ? 'i-sword2' : 'i-armor')}</span><img src="${url}" alt="" draggable="false" /></span>`;
 }
 
@@ -434,7 +439,7 @@ function gearCard(id: string, compact = false): string {
   const canLv = g && g.copies >= gearLevelUpCost(g.level) && g.level < GEAR.maxLevel;
   const label = [
     gearName(k),
-    `${RARITY_NAMES[k.rarity]} ${k.type === 'weapon' ? '무기' : '방어구'}`,
+    `${RARITY_NAMES[k.rarity]} ${gearKindLabel(k, ' ')}`,
     g ? `Lv.${g.level}` : '',
     g ? `중복 ${g.copies}/${gearLevelUpCost(g.level)}` : '',
     eq ? '장착 중' : '',
@@ -444,7 +449,7 @@ function gearCard(id: string, compact = false): string {
     .join(', ');
   return `<button class="gear r${k.rarity} ${eq ? 'eq' : ''}" data-action="gear" data-id="${id}" aria-label="${label}" style="--rc:${RARITY_COLORS[k.rarity]}">
     ${gearIconHtml(k)}
-    <span class="gt">${k.tier + 1}</span>${k.tier > 0 ? `<span class="gs s${k.tier}"><i></i><i></i><i></i></span>` : ''}
+    <span class="gt">${k.tier + 1}${k.type === 'weapon' ? `<em>${FAMILY_NAMES[k.family ?? 'sword']}</em>` : ''}</span>${k.tier > 0 ? `<span class="gs s${k.tier}"><i></i><i></i><i></i></span>` : ''}
     ${g ? `<span class="gl">Lv.${g.level}</span>` : ''}
     ${!compact && g ? `<span class="gc ${canLv ? 'up' : ''}">${g.copies}/${gearLevelUpCost(g.level)}</span>` : ''}
     ${eq ? '<span class="geq">E</span>' : ''}
@@ -465,6 +470,7 @@ const GEAR_SLOTS = [
   { id: 'ring', label: '반지', ready: false },
 ] as const;
 let gearFilter: GearType = 'weapon'; // session only, never saved
+let familyFilter: WeaponFamily | 'all' = 'all'; // weapon sub-filter, session only
 let gearScrollReset = false;
 
 function gearSlotHtml(slot: (typeof GEAR_SLOTS)[number]): string {
@@ -478,7 +484,7 @@ function gearSlotHtml(slot: (typeof GEAR_SLOTS)[number]): string {
     return `<button class="gslot vacant" data-action="gslot" data-slot="${slot.id}" aria-label="${slot.label} 슬롯, 비어 있음"><span class="gcirc"></span><span class="txt"><b>${slot.label}</b><small>비어 있음</small></span></button>`;
   }
   const k = parseGearId(id);
-  return `<button class="gslot r${k.rarity}" data-action="gslot" data-slot="${slot.id}" data-id="${id}" aria-label="${slot.label} 슬롯, ${gearName(k)}, Lv.${g.level}, 장착 중" style="--rc:${RARITY_COLORS[k.rarity]}"><span class="gcirc">${gearIconHtml(k)}<span class="geq">E</span></span><span class="txt"><b>${slot.label}</b><small>Lv.${g.level}</small></span></button>`;
+  return `<button class="gslot r${k.rarity}" data-action="gslot" data-slot="${slot.id}" data-id="${id}" aria-label="${slot.label} 슬롯, ${gearName(k)}${k.type === 'weapon' ? ` (${FAMILY_NAMES[k.family ?? 'sword']})` : ''}, Lv.${g.level}, 장착 중" style="--rc:${RARITY_COLORS[k.rarity]}"><span class="gcirc">${gearIconHtml(k)}<span class="geq">E</span></span><span class="txt"><b>${slot.label}</b><small>Lv.${g.level}</small></span></button>`;
 }
 
 function renderGear(): string {
@@ -510,7 +516,19 @@ function renderGear(): string {
     <div class="gstage">${GEAR_SLOTS.map(gearSlotHtml).join('')}</div>
     ${gearNote ? `<div class="gnote">${gearNote}</div>` : `<div class="gsum2"><span>공격력 +${sum('weapon')}%</span><span>체력 +${sum('armor')}%</span></div>`}
   </section>`;
-  const mine = owned.filter((id) => parseGearId(id).type === gearFilter);
+  const showFam = gearFilter === 'weapon';
+  const mine = owned.filter((id) => {
+    const k = parseGearId(id);
+    return k.type === gearFilter && (!showFam || familyFilter === 'all' || k.family === familyFilter);
+  });
+  const famChips = showFam
+    ? `<fieldset class="gfam"><legend>무기 계열</legend>${(['all', ...WEAPON_FAMILIES] as const)
+        .map(
+          (f) =>
+            `<label class="gchip"><input type="radio" name="gear-family" value="${f}" data-action="gfamily" ${f === familyFilter ? 'checked' : ''} /><span>${f === 'all' ? '전체' : FAMILY_NAMES[f]}</span></label>`,
+        )
+        .join('')}</fieldset>`
+    : '';
   const radios = GEAR_SLOTS.filter((x) => x.ready)
     .map(
       (x) =>
@@ -520,7 +538,8 @@ function renderGear(): string {
   const right = `<section class="gright">
     <h4>보유 장비<small>${owned.length}개</small></h4>
     <fieldset class="gfilter"><legend>장비 종류</legend>${radios}</fieldset>
-    <div class="glist">${mine.length ? mine.map((id) => gearCard(id)).join('') : `<p class="empty">${owned.length ? '이 종류의 장비가 아직 없어요.' : '아직 장비가 없어요. 소환해 보세요!'}</p>`}</div>
+    ${famChips}
+    <div class="glist">${mine.length ? mine.map((id) => gearCard(id)).join('') : `<p class="empty">${owned.length ? (showFam && familyFilter !== 'all' ? `${FAMILY_NAMES[familyFilter]} 계열 장비가 아직 없어요.` : '이 종류의 장비가 아직 없어요.') : '아직 장비가 없어요. 소환해 보세요!'}</p>`}</div>
   </section>`;
   const foot = `<div class="gfoot"><button class="mini ${canUpgradeAnyGear(s) ? '' : 'off'}" data-action="upgradeall">일괄 강화</button><button class="mini" data-action="equipbest">최고 장착</button></div>`;
   return head + left + right + foot;
@@ -558,6 +577,15 @@ function onPanelClick(ev: Event): void {
       const v = (el as HTMLInputElement).value as GearType;
       if (v !== gearFilter) {
         gearFilter = v;
+        gearScrollReset = true;
+      }
+      store.changed();
+      return;
+    }
+    case 'gfamily': {
+      const v = (el as HTMLInputElement).value as WeaponFamily | 'all';
+      if (v !== familyFilter && (v === 'all' || (WEAPON_FAMILIES as readonly string[]).includes(v))) {
+        familyFilter = v;
         gearScrollReset = true;
       }
       store.changed();
@@ -746,7 +774,7 @@ function showGearDetail(id: string): void {
   const equip = (gearEffect(k, g.level, true) * 100).toFixed(1);
   const need = gearLevelUpCost(g.level);
   const eq = store.state.equipped[k.type] === id;
-  openModal(`<div class="rtag" style="--rc:${RARITY_COLORS[k.rarity]}">${RARITY_NAMES[k.rarity]} · ${k.type === 'weapon' ? '무기' : '방어구'}</div><h3 class="rname" style="--rc:${RARITY_COLORS[k.rarity]}">${gearName(k)}</h3>
+  openModal(`<div class="rtag" style="--rc:${RARITY_COLORS[k.rarity]}">${RARITY_NAMES[k.rarity]} · ${k.type === 'weapon' ? FAMILY_NAMES[k.family ?? 'sword'] : '방어구'}</div><h3 class="rname" style="--rc:${RARITY_COLORS[k.rarity]}">${gearName(k)}</h3>
     <div class="detail">${gearCard(id, true)}
       <ul><li>레벨 <b>${g.level}</b> / ${GEAR.maxLevel}</li><li>보유 효과 ${stat} <b>+${owned}%</b></li><li>장착 효과 ${stat} <b>+${equip}%</b></li><li>중복 보유 <b>${g.copies}</b>개</li></ul>
     </div>
