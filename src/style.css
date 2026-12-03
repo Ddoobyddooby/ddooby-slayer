@@ -1567,8 +1567,9 @@ h3 {
 #panel.pgear > .gacha {
   grid-column: 1;
   grid-row: 1;
-  padding: 2px 4px;
+  padding: 0 4px;
   justify-content: center;
+  align-items: stretch; /* 버튼이 줄 높이 전체를 터치 영역으로 씀 */
 }
 #panel.pgear > .gacha > div:first-child {
   display: none;
@@ -1579,7 +1580,9 @@ h3 {
 #panel.pgear > .gacha .gbtns .buy {
   flex: 1;
   min-width: 0;
-  padding: 1px 4px;
+  padding: 1px 2px;
+  white-space: nowrap;
+  font-size: 12px;
   flex-direction: row; /* 이름과 가격을 한 줄로 */
   align-items: center;
   justify-content: center;
@@ -1600,7 +1603,16 @@ h3 {
 #panel.pgear > .gright {
   grid-row: 2;
 }
+/* '보유 N': 종류 라디오 줄 끝(현재 필터 기준 수). 줄 높이를 늘리지 않고 목록과 겹치지 않는다 */
 .gright h4 {
   display: none;
 }
-
+.gfilter .gcount {
+  flex: 0 0 auto;
+  align-self: center;
+  padding: 0 2px 0 4px;
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--dim);
+  white-space: nowrap;
+}

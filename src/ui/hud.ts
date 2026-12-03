@@ -536,8 +536,8 @@ function renderGear(): string {
     )
     .join('');
   const right = `<section class="gright">
-    <h4>보유 장비<small>${owned.length}개</small></h4>
-    <fieldset class="gfilter"><legend>장비 종류</legend>${radios}</fieldset>
+    <h4>보유 장비</h4>
+    <fieldset class="gfilter"><legend>장비 종류</legend>${radios}<span class="gcount" role="img" aria-label="보유 장비 ${mine.length}개">보유 ${mine.length}</span></fieldset>
     ${famChips}
     <div class="glist">${mine.length ? mine.map((id) => gearCard(id)).join('') : `<p class="empty">${owned.length ? (showFam && familyFilter !== 'all' ? `${FAMILY_NAMES[familyFilter]} 계열 장비가 아직 없어요.` : '이 종류의 장비가 아직 없어요.') : '아직 장비가 없어요. 소환해 보세요!'}</p>`}</div>
   </section>`;
