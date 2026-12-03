@@ -71,10 +71,9 @@ interface WeaponLook {
   rarity: number;
 }
 // strike-mark stamp options, built once (no per-hit allocation)
-const STAFF_DY = [-9, 9];
-const STAFF_SMALL = STAFF_DY.map((dy) => ({ s: 0.6, sy: 0.3, to: 0.7, a: 0.7, dur: 240, depth: 22, flip: dy < 0 }));
-const STAFF_BIG = STAFF_DY.map((dy) => ({ s: 0.85, sy: 0.3, to: 1, a: 0.7, dur: 240, depth: 22, flip: dy < 0 }));
-const CLAW_DY = [-8, 0, 8];
+// one pre-composed stamp per family hit (frames baked in BootScene.makeInk)
+const STAFF_SMALL = { s: 0.6, sy: 0.3, to: 0.7, a: 0.7, dur: 240, depth: 22 };
+const STAFF_BIG = { s: 0.85, sy: 0.3, to: 1, a: 0.7, dur: 240, depth: 22 };
 const CLAW_SMALL = { s: 2, sy: 0.8, to: 2.5, a: 0.85, dur: 220, depth: 22 };
 const CLAW_BIG = { s: 2.6, sy: 0.8, to: 3.2, a: 0.85, dur: 220, depth: 22 };
 const INK = 0x1c1a22; // brush-stroke ink
@@ -1008,13 +1007,10 @@ export class BattleScene extends Phaser.Scene {
 
   /** Family-specific strike marks on top of the shared slash: staff = double teal arc, claw = three rust lines. */
   private familyMark(x: number, y: number, family: HeroFamily, f: 1 | -1, big: boolean): void {
-    if (family === 'staff') {
-      const o = big ? STAFF_BIG : STAFF_SMALL;
-      for (let i = 0; i < STAFF_DY.length; i++) this.inkStamp(x, y + STAFF_DY[i], 'sweep', 0x7fb5a5, o[i], f * -8);
-    } else if (family === 'claw') {
-      const o = big ? CLAW_BIG : CLAW_SMALL;
-      for (let i = 0; i < CLAW_DY.length; i++) this.inkStamp(x + CLAW_DY[i] * 0.4, y + CLAW_DY[i], 'fiber', 0xb5645a, o, f * 28);
-    }
+    const side = f > 0 ? 'R' : 'L';
+    const size = big ? 'big' : 'small';
+    if (family === 'staff') this.inkStamp(x, y, `mark-staff-${size}-${side}`, 0x7fb5a5, big ? STAFF_BIG : STAFF_SMALL, f * -8);
+    else if (family === 'claw') this.inkStamp(x, y, `mark-claw-${size}-${side}`, 0xb5645a, big ? CLAW_BIG : CLAW_SMALL, f * 28);
   }
 
   /**

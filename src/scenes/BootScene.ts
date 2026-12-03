@@ -175,7 +175,7 @@ export class BootScene extends Phaser.Scene {
    * fiber 64x16 (dry-brush streak), bleed 32x32 (soft round blot).
    */
   private makeInk(): void {
-    const tex = this.textures.createCanvas('ink', 256, 224);
+    const tex = this.textures.createCanvas('ink', 256, 960);
     if (!tex) return;
     const ctx = tex.getContext();
     let seed = 7;
@@ -261,6 +261,37 @@ export class BootScene extends Phaser.Scene {
     tex.add('splash', 0, 128, 96, 64, 64);
     tex.add('fiber', 0, 128, 160, 64, 16);
     tex.add('bleed', 0, 192, 96, 32, 32);
+
+    // Family hit marks, pre-composed so one stamp replaces 2 (staff) / 3 (claw) separate ones. Each frame bakes the
+    // per-line offsets through the stamp's inverse rotation and scale, so the rotated, scaled result matches the old trio.
+    const merge = (name: string, src: [number, number, number, number], dxs: number[], dys: number[], flips: boolean[], sx: number, sy: number, deg: number, fx: number, fy: number, fw: number, fh: number): void => {
+      const th = (deg * Math.PI) / 180;
+      const c = Math.cos(th);
+      const sn = Math.sin(th);
+      for (let i = 0; i < dys.length; i++) {
+        const lx = c * dxs[i] + sn * dys[i];
+        const ly = -sn * dxs[i] + c * dys[i];
+        ctx.save();
+        ctx.translate(fx + fw / 2 + lx / sx, fy + fh / 2 + ly / sy);
+        if (flips[i]) ctx.scale(1, -1);
+        ctx.drawImage(ctx.canvas, src[0], src[1], src[2], src[3], -src[2] / 2, -src[3] / 2, src[2], src[3]);
+        ctx.restore();
+      }
+      tex.add(name, 0, fx, fy, fw, fh);
+    };
+    let n = 0;
+    for (const [size, sx] of [['small', 0.6], ['big', 0.85]] as const) {
+      for (const [side, f] of [['R', 1], ['L', -1]] as const) {
+        merge(`mark-staff-${size}-${side}`, [0, 0, 256, 96], [0, 0], [-9, 9], [true, false], sx, 0.3, f * -8, 0, 224 + 160 * n++, 256, 160);
+      }
+    }
+    n = 0;
+    for (const [size, sx] of [['small', 2], ['big', 2.6]] as const) {
+      for (const [side, f] of [['R', 1], ['L', -1]] as const) {
+        merge(`mark-claw-${size}-${side}`, [128, 160, 64, 16], [-3.2, 0, 3.2], [-8, 0, 8], [false, false, false], sx, 0.8, f * 28, 96 * (n % 2), 864 + 48 * Math.floor(n / 2), 80, 44);
+        n++;
+      }
+    }
     tex.refresh();
   }
 }
