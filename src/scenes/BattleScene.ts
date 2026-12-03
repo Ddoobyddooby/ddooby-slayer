@@ -1027,6 +1027,10 @@ export class BattleScene extends Phaser.Scene {
       this.releaseHold(hold, 'pose');
       return;
     }
+    if (hold.hit && hold.pose) {
+      if (last) this.returnHome(seq);
+      return;
+    } // its sequence was closed (cleared field, dungeon switch, death): never redraw the old weapon
     this.applyLook(look); // a skill cast mid-combo may have swapped the drawn weapon: restore this sequence's
     const t = target.dead ? this.frontEnemy() : target;
     if (!t || !this.inReach(t)) {
