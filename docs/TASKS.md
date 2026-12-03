@@ -11,7 +11,7 @@
 - VIEW-01 push 완료(`46ddcf9`).
 - 시안 선택: ART-03 A + 이펙트 8종, HUD-02a B → HUD-02b(`40f48fc`)·ART-03b(`2093d37`) push 완료.
 - GEAR-ART-02 완료(장비 아이콘 A + 이름 변경, 리뷰 재리뷰 2 통과). 다음 우선순위는 사용자 결정 대기(SFX-01·PRES-01·BAL-01).
-- 다음: 두 작업 리뷰 → 폰 확인(프레임 측정). 이후 백로그(SFX-01, PRES-01, BAL-01) 사용자 결정.
+- GEAR-UI-02 완료(재리뷰 2: 낮음 1건만 남음, 후속 정리 후보). 폰 설치·실기 확인 대기. 이후 백로그(SFX-01, PRES-01, BAL-01) 사용자 결정.
 
 ## §1 진행 중
 
@@ -34,6 +34,8 @@
 | HUD-02b | HUD 닌자 소품 B 구현 (`.codex-out/HUD-02b-request.md`) | claude-1 → codex-main | 완료(리뷰 통과) | HUD-02a | 412·360 캡처 |
 | GEAR-ART-01 | 장비(무기·방어구) 채색 아이콘 시안 2안 (`.codex-out/GEAR-ART-01-request.md`) | codex-design → 사용자 | 완료(A 선택) | — | 사용자 선택 |
 | GEAR-ART-02 | 장비 아이콘 A 구현 + 장비 이름 변경 (`.codex-out/GEAR-ART-02-request.md`) | claude-1 | 완료 | GEAR-ART-01 | 412·360 캡처, 이름 테스트 |
+| GEAR-UI-01 | 장비 탭 좌우 분할(실루엣 슬롯 + 라디오 필터 목록, 귀걸이·반지 자리) 시안 (`.codex-out/GEAR-UI-01-request.md`) | codex-design | 완료(A 선택) | GEAR-ART-02 | 2안 412·360 목업 |
+| GEAR-UI-02 | 장비 탭 A안 구현 (`.codex-out/GEAR-UI-02-request.md`) — 남은 낮음 1건: 패널 300px 압축 경계에서 목록 높이 ~23px 역전(두 줄 유지) | claude-1 | 완료 | GEAR-UI-01 | 412·360 캡처, 필터·슬롯 동작 |
 | DOC-01 | 협업 문서 정비: AGENTS, CLAUDE(작업 흐름 포함), SPEC, TASKS, DESIGN | claude-main + 사용자 | 진행 | — | 사용자 확인 |
 
 ## §2 백로그 (우선순위는 사용자 결정)

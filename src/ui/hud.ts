@@ -26,7 +26,7 @@ import {
   statCostN,
   type IdleReward,
 } from '../core/formulas';
-import { gearId, parseGearId, type GearKey } from '../core/state';
+import { gearId, parseGearId, type GearKey, type GearType } from '../core/state';
 import { DUNGEON, gemDungeonInfo, goldDungeonInfo, type DungeonKind } from '../core/dungeon';
 import {
   ACHIEVEMENTS,
@@ -194,7 +194,22 @@ function render(): void {
     quests: renderQuests,
     dungeon: renderDungeon,
   };
+  panel.classList.toggle('pgear', tab === 'gear');
+  const oldList = tab === 'gear' ? panel.querySelector<HTMLElement>('.glist') : null;
+  const listTop = oldList?.scrollTop ?? 0;
+  // keyboard focus on a filter radio: restore it only if that very node gets replaced by this render
+  const focused = document.activeElement as HTMLElement | null;
+  const radioFocus = focused?.matches?.('#panel .gfilter input') ? (focused as HTMLInputElement).value : null;
   patchPanel(panel, renderers[tab]());
+  if (tab === 'gear') {
+    // the owned list is replaced whenever a card changes: keep its scroll (or jump to top after a filter change)
+    const list = panel.querySelector<HTMLElement>('.glist');
+    if (list) list.scrollTop = gearScrollReset ? 0 : listTop;
+    gearScrollReset = false;
+    if (radioFocus && focused && !focused.isConnected) {
+      panel.querySelector<HTMLInputElement>(`.gfilter input[value="${radioFocus}"]`)?.focus();
+    }
+  }
 }
 
 let lastPanelHtml = '';
@@ -391,11 +406,13 @@ document.addEventListener(
   'error', // doesn't bubble → capture phase
   (ev) => {
     const t = ev.target;
-    if (!(t instanceof HTMLImageElement)) return;
-    const box = t.closest('.gear .gi');
-    if (!box) return;
-    failedIcons.add(t.getAttribute('src') ?? '');
-    box.classList.add('nofx');
+    if (!(t instanceof HTMLImageElement) || !t.closest('.gi')) return;
+    const url = t.getAttribute('src') ?? '';
+    failedIcons.add(url);
+    // cards and equipment slots share this icon markup: update every already-rendered one with the same URL
+    document.querySelectorAll<HTMLImageElement>('.gi img').forEach((im) => {
+      if (im.getAttribute('src') === url) im.parentElement?.classList.add('nofx');
+    });
   },
   true,
 );
@@ -405,12 +422,16 @@ for (const url of Object.values(GEAR_ICONS)) {
   void im.decode?.().catch(() => {});
 }
 
+function gearIconHtml(k: GearKey): string {
+  const url = gearIconUrl(k.type, k.rarity);
+  return `<span class="gi${failedIcons.has(url) ? ' nofx' : ''}"><span class="gfb">${sym(k.type === 'weapon' ? 'i-sword2' : 'i-armor')}</span><img src="${url}" alt="" draggable="false" /></span>`;
+}
+
 function gearCard(id: string, compact = false): string {
   const k = parseGearId(id);
   const g = store.state.gear[id];
   const eq = store.state.equipped[k.type] === id;
   const canLv = g && g.copies >= gearLevelUpCost(g.level) && g.level < GEAR.maxLevel;
-  const iconUrl = gearIconUrl(k.type, k.rarity);
   const label = [
     gearName(k),
     `${RARITY_NAMES[k.rarity]} ${k.type === 'weapon' ? '무기' : '방어구'}`,
@@ -422,7 +443,7 @@ function gearCard(id: string, compact = false): string {
     .filter(Boolean)
     .join(', ');
   return `<button class="gear r${k.rarity} ${eq ? 'eq' : ''}" data-action="gear" data-id="${id}" aria-label="${label}" style="--rc:${RARITY_COLORS[k.rarity]}">
-    <span class="gi${failedIcons.has(iconUrl) ? ' nofx' : ''}"><span class="gfb">${sym(k.type === 'weapon' ? 'i-sword2' : 'i-armor')}</span><img src="${iconUrl}" alt="" draggable="false" /></span>
+    ${gearIconHtml(k)}
     <span class="gt">${k.tier + 1}</span>${k.tier > 0 ? `<span class="gs s${k.tier}"><i></i><i></i><i></i></span>` : ''}
     ${g ? `<span class="gl">Lv.${g.level}</span>` : ''}
     ${!compact && g ? `<span class="gc ${canLv ? 'up' : ''}">${g.copies}/${gearLevelUpCost(g.level)}</span>` : ''}
@@ -434,6 +455,31 @@ function gearCard(id: string, compact = false): string {
 /** Short result line after 일괄 강화; cleared by a timer. */
 let gearNote = '';
 let gearNoteTimer = 0;
+
+// GEAR-UI-02: equipment slots. `ready:false` slots are shown locked; once a gear type exists for them, flip `ready`
+// (and add the type to GearType) and both the slot and the filter radio switch on.
+const GEAR_SLOTS = [
+  { id: 'weapon', label: '무기', ready: true },
+  { id: 'armor', label: '방어구', ready: true },
+  { id: 'earring', label: '귀걸이', ready: false },
+  { id: 'ring', label: '반지', ready: false },
+] as const;
+let gearFilter: GearType = 'weapon'; // session only, never saved
+let gearScrollReset = false;
+
+function gearSlotHtml(slot: (typeof GEAR_SLOTS)[number]): string {
+  if (!slot.ready) {
+    return `<div class="gslot off" role="img" aria-label="${slot.label}, 준비 중"><span class="gcirc">${sym('i-lock')}</span><span class="txt"><b>${slot.label}</b><small>준비 중</small></span></div>`;
+  }
+  const s = store.state;
+  const id = s.equipped[slot.id];
+  const g = id ? s.gear[id] : undefined;
+  if (!id || !g) {
+    return `<button class="gslot vacant" data-action="gslot" data-slot="${slot.id}" aria-label="${slot.label} 슬롯, 비어 있음"><span class="gcirc"></span><span class="txt"><b>${slot.label}</b><small>비어 있음</small></span></button>`;
+  }
+  const k = parseGearId(id);
+  return `<button class="gslot r${k.rarity}" data-action="gslot" data-slot="${slot.id}" data-id="${id}" aria-label="${slot.label} 슬롯, ${gearName(k)}, Lv.${g.level}, 장착 중" style="--rc:${RARITY_COLORS[k.rarity]}"><span class="gcirc">${gearIconHtml(k)}<span class="geq">E</span></span><span class="txt"><b>${slot.label}</b><small>Lv.${g.level}</small></span></button>`;
+}
 
 function renderGear(): string {
   const s = store.state;
@@ -458,10 +504,26 @@ function renderGear(): string {
       <button class="buy ${s.gems >= GEAR.drawCostGem ? '' : 'off'}" data-action="draw" data-n="1"><span>1회</span><span class="cost">${gemIc()} ${GEAR.drawCostGem}</span></button>
       <button class="buy gold ${s.gems >= GEAR.draw10CostGem ? '' : 'off'}" data-action="draw" data-n="10"><span>10회</span><span class="cost">${gemIc()} ${GEAR.draw10CostGem}</span></button>
     </div>
-  </div>
-  <div class="gsum"><span>${sym('i-sword2')} 공격력 +${sum('weapon')}%</span><span>${sym('i-armor')} 체력 +${sum('armor')}%</span><button class="mini ${canUpgradeAnyGear(s) ? '' : 'off'}" data-action="upgradeall">일괄 강화</button><button class="mini" data-action="equipbest">최고 장착</button></div>${gearNote ? `<div class="gnote">${gearNote}</div>` : ''}`;
-  if (owned.length === 0) return head + `<p class="empty">아직 장비가 없어요. 보스를 잡고 보석을 모아 소환해 보세요!</p>`;
-  return head + `<div class="ggrid">${owned.map((id) => gearCard(id)).join('')}</div>`;
+  </div>`;
+  const left = `<section class="gleft">
+    <h4>장착 장비</h4>
+    <div class="gstage">${GEAR_SLOTS.map(gearSlotHtml).join('')}</div>
+    ${gearNote ? `<div class="gnote">${gearNote}</div>` : `<div class="gsum2"><span>공격력 +${sum('weapon')}%</span><span>체력 +${sum('armor')}%</span></div>`}
+  </section>`;
+  const mine = owned.filter((id) => parseGearId(id).type === gearFilter);
+  const radios = GEAR_SLOTS.filter((x) => x.ready)
+    .map(
+      (x) =>
+        `<label class="gradio"><input type="radio" name="gear-type" value="${x.id}" data-action="gfilter" ${x.id === gearFilter ? 'checked' : ''} /><span>${x.label}</span></label>`,
+    )
+    .join('');
+  const right = `<section class="gright">
+    <h4>보유 장비<small>${owned.length}개</small></h4>
+    <fieldset class="gfilter"><legend>장비 종류</legend>${radios}</fieldset>
+    <div class="glist">${mine.length ? mine.map((id) => gearCard(id)).join('') : `<p class="empty">${owned.length ? '이 종류의 장비가 아직 없어요.' : '아직 장비가 없어요. 소환해 보세요!'}</p>`}</div>
+  </section>`;
+  const foot = `<div class="gfoot"><button class="mini ${canUpgradeAnyGear(s) ? '' : 'off'}" data-action="upgradeall">일괄 강화</button><button class="mini" data-action="equipbest">최고 장착</button></div>`;
+  return head + left + right + foot;
 }
 
 // ---------- interactions ----------
@@ -492,6 +554,25 @@ function onPanelClick(ev: Event): void {
     case 'equipbest':
       equipBest(s);
       break;
+    case 'gfilter': {
+      const v = (el as HTMLInputElement).value as GearType;
+      if (v !== gearFilter) {
+        gearFilter = v;
+        gearScrollReset = true;
+      }
+      store.changed();
+      return;
+    }
+    case 'gslot': {
+      const slot = el.dataset.slot as GearType;
+      if (el.dataset.id) {
+        showGearDetail(el.dataset.id);
+      } else if (slot !== gearFilter) {
+        gearFilter = slot;
+        gearScrollReset = true;
+      }
+      break;
+    }
     case 'upgradeall': {
       if (!canUpgradeAnyGear(s)) {
         shake(el);
@@ -673,6 +754,7 @@ function showGearDetail(id: string): void {
       <button class="buy ${g.copies >= need && g.level < GEAR.maxLevel ? '' : 'off'}" data-action="gearup" data-id="${id}"><span>강화</span><span class="cost">중복 ${need}개</span></button>
       <button class="buy gold" data-action="equip" data-id="${id}" ${eq ? 'disabled' : ''}><span>${eq ? '장착 중' : '장착'}</span></button>
     </div>
+    <p class="rule">보유 효과는 모두 합산되고, 장착 효과는 ${GEAR.equipMulOfOwned}배예요.</p>
     <button class="mini lockrow ${g.locked ? 'on' : ''}" data-action="gearlock" data-id="${id}">${sym('i-lock')} ${g.locked ? '잠금 해제' : '잠금'}<small>${g.locked ? '일괄 강화에서 제외 중' : '일괄 강화에서 제외'}</small></button>
     <button class="link" data-action="close">닫기</button>`);
 }
