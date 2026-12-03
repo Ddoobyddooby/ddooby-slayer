@@ -284,12 +284,18 @@ export class Stickman {
   }
 
   /** Play keyframes `[pose, ms]` from the current pose; replaces any running sequence. */
-  play(frames: [Pose, number][], opts: { trail?: boolean } = {}): void {
+  /** Fires once when the sequence passed to `play` has fully played, or as soon as another `play` replaces it. */
+  private onEnd: (() => void) | null = null;
+
+  play(frames: [Pose, number][], opts: { trail?: boolean; onEnd?: () => void } = {}): void {
+    const prev = this.onEnd;
+    this.onEnd = opts.onEnd ?? null;
     this.seq = frames.map(([p, dur]) => ({ pose: p, dur: Math.max(1, dur) }));
     this.segFrom = this.cur;
     this.segT = 0;
     this.blendFrom = null;
     this.trailOn = !!opts.trail;
+    prev?.();
   }
 
   flash(color: number, ms: number): void {
@@ -387,6 +393,9 @@ export class Stickman {
           this.blendFrom = seg.pose;
           this.blendT = 0;
           this.trailOn = false;
+          const done = this.onEnd;
+          this.onEnd = null;
+          done?.();
         }
       }
     } else {

@@ -59,6 +59,13 @@ const HERO_GLOW = 0xeaf6ff; // pale katana trail
 /** Swing-trail colour per weapon family (sword blue-grey, staff pale teal, claw rust). */
 const FAMILY_GLOW: Record<HeroFamily, number> = { sword: HERO_GLOW, staff: 0xb4e3d2, claw: 0xe6a79b };
 const AURA_SCALE = 1.9 * (1.23 / 1.55); // killing-intent flame stamp (128 px frame) around the hero
+/** Keeps a basic-attack sequence's weapon drawn until its last scheduled hit has landed AND its last pose has ended (or been replaced). */
+interface LookHold {
+  look: WeaponLook;
+  hit: boolean;
+  pose: boolean;
+}
+
 interface WeaponLook {
   family: HeroFamily;
   rarity: number;
@@ -188,7 +195,9 @@ export class BattleScene extends Phaser.Scene {
   /** Weapon look shown now (so a re-apply only touches the rig when it changed). */
   private shownLook: WeaponLook | null = null;
   /** Look of the basic-attack sequence in progress (dash start..follow-through end); skills must not redraw the weapon meanwhile. */
-  private seqLook: WeaponLook | null = null;
+  private seqHold: LookHold | null = null;
+  /** The hold ended while the hero was frozen (hitstop): redraw the equipped weapon once the freeze lifts. */
+  private lookDirty = false;
   private combo = 0;
   private comboTimer = 0;
   private rng = Math.random;
@@ -229,6 +238,10 @@ export class BattleScene extends Phaser.Scene {
       glow: HERO_GLOW,
     });
     this.hero.root.setScale(HERO_SCALE).setDepth(depthOf(GROUND_Y) + 0.005);
+    this.shownLook = null; // a restarted scene builds a fresh sword hero: redraw the equipped weapon
+    this.seqHold = null;
+    this.lookDirty = false;
+    this.applyLook(this.equippedLook());
 
     this.sparks = this.add.particles(0, 0, 'spark', {
       speed: { min: 140, max: 460 },
@@ -827,6 +840,7 @@ export class BattleScene extends Phaser.Scene {
   }
 
   private clearEnemies(): void {
+    this.closeHold();
     for (const e of this.enemies) {
       if (!e.dead) {
         e.dead = true;
@@ -867,12 +881,15 @@ export class BattleScene extends Phaser.Scene {
     const natural = plan.reduce((a, p) => a + (p.heavy ? HEAVY_GAP : LIGHT_GAP), 0);
     const k = Math.min(1, ((1 / h.aspd) * 900) / natural);
     const seq = ++this.attackSeq;
-    const look = this.equippedLook(); // this sequence keeps this look even if gear changes or a skill is cast meanwhile
-    this.seqLook = look;
+    // this sequence keeps its look even if gear changes or a skill is cast meanwhile; only a hit still pending from the previous attack passes its look on
+    const look = this.seqHold && !this.seqHold.hit ? this.seqHold.look : this.equippedLook();
+    const hold: LookHold = { look, hit: false, pose: false };
+    this.seqHold = hold;
+    this.lookDirty = false;
     this.applyLook(look);
     let at = 0;
     plan.forEach((p, i) => {
-      this.time.delayedCall(at, () => this.dashStrike(p.t, p.dmg, roll.crit, p.heavy, k, seq, i === plan.length - 1, look));
+      this.time.delayedCall(at, () => this.dashStrike(p.t, p.dmg, roll.crit, p.heavy, k, seq, i === plan.length - 1, look, hold));
       at += (p.heavy ? HEAVY_GAP : LIGHT_GAP) * k;
     });
   }
@@ -951,10 +968,31 @@ export class BattleScene extends Phaser.Scene {
     return { family: key?.type === 'weapon' ? (key.family ?? 'sword') : 'sword', rarity: key?.rarity ?? 0 };
   }
 
-  /** The sequence that owns `look` is over (or cancelled): hand the weapon back to the current gear. */
-  private endSeqLook(look: WeaponLook): void {
-    if (this.seqLook !== look) return;
-    this.seqLook = null;
+  /** One half of a hold is satisfied; when both are, the weapon goes back to the current gear (deferred while the hero is frozen). */
+  private releaseHold(hold: LookHold, part: 'hit' | 'pose'): void {
+    hold[part] = true;
+    if (!hold.hit || !hold.pose || this.seqHold !== hold) return;
+    this.seqHold = null;
+    this.syncLook();
+  }
+
+  /** Cancelled sequence (hero died, enemies cleared): close the hold now so late callbacks do nothing. */
+  private closeHold(): void {
+    const h = this.seqHold;
+    if (!h) return;
+    h.hit = h.pose = true;
+    this.seqHold = null;
+    this.syncLook();
+  }
+
+  /** Redraw the equipped weapon unless a sequence holds the look; during hitstop wait for the freeze to lift. */
+  private syncLook(): void {
+    if (this.seqHold) return;
+    if (this.hero.frozen) {
+      this.lookDirty = true;
+      return;
+    }
+    this.lookDirty = false;
     this.applyLook(this.equippedLook());
   }
 
@@ -983,9 +1021,10 @@ export class BattleScene extends Phaser.Scene {
    * Dash to the target leaving afterimages, then a light swing or a heavy move with
    * anticipation, squash & stretch and a bigger impact. The last strike walks home.
    */
-  private dashStrike(target: Enemy, dmg: Big, crit: boolean, heavy: boolean, k: number, seq: number, last: boolean, look: WeaponLook): void {
+  private dashStrike(target: Enemy, dmg: Big, crit: boolean, heavy: boolean, k: number, seq: number, last: boolean, look: WeaponLook, hold: LookHold): void {
     if (this.heroDead) {
-      this.endSeqLook(look);
+      this.releaseHold(hold, 'hit');
+      this.releaseHold(hold, 'pose');
       return;
     }
     this.applyLook(look); // a skill cast mid-combo may have swapped the drawn weapon: restore this sequence's
@@ -993,7 +1032,8 @@ export class BattleScene extends Phaser.Scene {
     if (!t || !this.inReach(t)) {
       if (last) {
         this.returnHome(seq);
-        this.endSeqLook(look);
+        this.releaseHold(hold, 'hit');
+        this.releaseHold(hold, 'pose');
       }
       return;
     }
@@ -1018,7 +1058,7 @@ export class BattleScene extends Phaser.Scene {
         [poses[1], (move ? 60 : 45) * k],
         [poses[2], (move ? 170 : 90) * k],
       ],
-      { trail: move !== 'kick' },
+      { trail: move !== 'kick', onEnd: last ? () => this.releaseHold(hold, 'pose') : undefined }, // released only when the last pose ended/was replaced AND its hit landed
     );
 
     if (dashMs > 0) {
@@ -1049,11 +1089,16 @@ export class BattleScene extends Phaser.Scene {
     }
 
     const impactAt = Math.max(dashMs, windMs) + (move ? 55 : 40) * k;
-    // the pose set ends after wind-up + strike + follow-through; only then may the weapon change
-    if (last) this.time.delayedCall(Math.max(35, dashMs, windMs) + 5 * k + (move ? 60 + 170 : 45 + 90) * k + 20, () => this.endSeqLook(look));
     this.time.delayedCall(impactAt, () => {
       const v = t.dead ? this.frontEnemy() : t;
-      if (!v || this.heroDead) return;
+      if (!v || this.heroDead) {
+        if (last) {
+          // hit cancelled (no target / hero dead): close the hold now, not when the old pose runs out
+          this.releaseHold(hold, 'hit');
+          this.releaseHold(hold, 'pose');
+        }
+        return;
+      }
       const c = this.chest(v);
       const finishing = !!move && !v.boss && this.aliveEnemies().length === 1 && v.hp.cmp(dmg) <= 0;
       this.cutLine(c.x, c.y, crit || !!move, crit ? 0xffd23f : move ? 0xffb38a : 0xffffff);
@@ -1082,6 +1127,7 @@ export class BattleScene extends Phaser.Scene {
         this.punch(move ? 0.03 : crit ? 0.035 : 0.012);
       }
       if (crit) this.cameras.main.shake(100, 0.007);
+      if (last) this.releaseHold(hold, 'hit'); // hit landed (the freeze above defers the redraw)
     });
     if (last) this.time.delayedCall(impactAt + (move ? 260 : 200) * k, () => this.returnHome(seq));
   }
@@ -1159,6 +1205,7 @@ export class BattleScene extends Phaser.Scene {
     this.bossActive = false;
     store.changed();
     this.hero.mode = 'ko';
+    this.closeHold();
     this.hero.play([]);
     this.hero.spin = 0;
     this.tweens.killTweensOf(this.hero.root);
@@ -1199,7 +1246,7 @@ export class BattleScene extends Phaser.Scene {
     }
     const targets = this.aliveEnemies().filter((e) => e.root.x > 20 && e.root.x < VIEW_W - 20);
     if (!front || targets.length === 0) return false;
-    if (!this.seqLook) this.applyLook(this.equippedLook()); // never swap the weapon under a swing in progress
+    this.syncLook(); // never swap the weapon under a swing in progress or a frozen pose
     const dmg = skillDamage(store.state, h, id);
 
     if (id === 'slash') {
@@ -1366,6 +1413,7 @@ export class BattleScene extends Phaser.Scene {
   // ---------- loop ----------
 
   update(_time: number, deltaMs: number): void {
+    if (this.lookDirty) this.syncLook();
     if (this.hitstopMs > 0) {
       // freeze-frame: figures stop dead, tweens crawl
       this.hitstopMs -= deltaMs;
