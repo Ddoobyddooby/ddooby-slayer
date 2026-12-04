@@ -94,6 +94,19 @@ const SKILL_GAP_SEC = 0.6;
 const MAX_PER_SIDE = 4;
 /** Hero dashes out to strike anything this far beyond the normal engage line. */
 const DASH_REACH = 184;
+/**
+ * An enemy swing only connects while the hero has not gone further than this many px past the hero's home
+ * spot away from that enemy. Slots stand 90..152px out, so a hero standing at HERO_X is always inside (0px),
+ * a thrust-dash to the far side (~14px) still counts, but a normal strike on a far-side slot-0 enemy
+ * (dest = enemy - STRIKE_DIST, 36px over) or a kick (46px) or a slot-1/2 dash (70px+) is out of reach.
+ */
+const ENEMY_HIT_SLACK = 24;
+/**
+ * ...and the swing's real reach: the enemy's own slot distance plus this. The lunge (26px, boss 40) brings the
+ * enemy closer, so a hero at HERO_X is inside by at least that much; a dash that lands beside a nearer enemy
+ * (STRIKE_DIST 54 away from it) stays inside, while an ichimonji run out to x~650 (200px+ away) is out.
+ */
+const ENEMY_HIT_REACH_EXTRA = 40;
 /** Distance the hero stops in front of a target when dashing in. */
 const STRIKE_DIST = 54;
 /** Battle camera is zoomed in a little so the fighters read bigger on a phone. */
@@ -107,7 +120,7 @@ const HEAVY_ORDER: HeavyMove[] = ['jump', 'thrust', 'rise', 'kick'];
 
 const FONT = 'Jua, "Arial Rounded MT Bold", sans-serif';
 
-type DmgKind = 'normal' | 'heavy' | 'crit' | 'skill' | 'hurt' | 'gold';
+type DmgKind = 'normal' | 'heavy' | 'crit' | 'skill' | 'hurt' | 'gold' | 'miss';
 
 /** How a hit moves its victim: shove distance, pop into the air, and launch strength if it kills. */
 interface HitFx {
@@ -337,6 +350,7 @@ export class BattleScene extends Phaser.Scene {
       heavy: { size: 48, fill: '#ffffff', stroke: '#e85d04', sw: 9, pop: 2.6 },
       hurt: { size: 30, fill: '#ff4d4d', stroke: '#ffffff', sw: 6, pop: 1.6 },
       gold: { size: 30, fill: '#ffd23f', stroke: '#5a3d00', sw: 7, pop: 1.8 },
+      miss: { size: 22, fill: '#9aa0a6', stroke: '#16161d', sw: 5, pop: 1 },
     }[kind];
   }
 
@@ -1182,6 +1196,12 @@ export class BattleScene extends Phaser.Scene {
     this.tweens.add({ targets: e.root, x: e.root.x - e.side * (e.boss ? 40 : 26), duration: 90, delay: windup - 90, yoyo: true, ease: 'Quad.In' });
     this.time.delayedCall(windup, () => {
       if (e.dead || this.heroDead) return;
+      // the swing lands where the hero was standing: if the hero dashed off to the far side, it whiffs (the turn is still spent)
+      const slotDx = Math.abs(this.stopX(e) - HERO_X);
+      if ((HERO_X - this.hero.root.x) * e.side > ENEMY_HIT_SLACK || Math.abs(e.root.x - this.hero.root.x) > slotDx + ENEMY_HIT_REACH_EXTRA) {
+        this.damageText(this.hero.root.x, this.heroFootY - 110 * HK, '빗나감', 'miss');
+        return;
+      }
       this.heroHp = this.heroHp.sub(e.atk);
       this.hero.flash(0xff3b3b, 90);
       if (!this.hero.busy) {
