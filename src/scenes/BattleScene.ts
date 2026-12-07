@@ -1,8 +1,8 @@
 import Phaser from 'phaser';
 import { Big } from '../core/bignum';
-import { ENEMY_KINDS, SKILLS, STAGE, type EnemyKind, type SkillId } from '../core/balance';
+import { BOSS_PATTERNS, ENEMY_KINDS, SKILLS, STAGE, type EnemyKind, type SkillId } from '../core/balance';
 import { bossFailed, bossKilled, bossReady, heroDied, mobKilled, tickPassive } from '../core/actions';
-import { rollAttack, rollDodge, skillDamage, skillDef, stageInfo, waveKinds } from '../core/formulas';
+import { bossPatternsAt, rollAttack, rollDodge, shouldEnrage, skillDamage, skillDef, stageInfo, summonCount, waveKinds } from '../core/formulas';
 import {
   DUNGEON,
   canEnter,
@@ -57,21 +57,19 @@ const segHitsBox = (ax: number, ay: number, bx: number, by: number, x0: number, 
   if (dx === 0) {
     if (ax < x0 || ax > x1) return false;
   } else {
-    let r0 = (x0 - ax) / dx;
-    let r1 = (x1 - ax) / dx;
-    if (r0 > r1) [r0, r1] = [r1, r0];
-    t0 = Math.max(t0, r0);
-    t1 = Math.min(t1, r1);
+    const ra = (x0 - ax) / dx;
+    const rb = (x1 - ax) / dx;
+    t0 = Math.max(t0, Math.min(ra, rb));
+    t1 = Math.min(t1, Math.max(ra, rb));
     if (t0 > t1) return false;
   }
   if (dy === 0) {
     if (ay < y0 || ay > y1) return false;
   } else {
-    let r0 = (y0 - ay) / dy;
-    let r1 = (y1 - ay) / dy;
-    if (r0 > r1) [r0, r1] = [r1, r0];
-    t0 = Math.max(t0, r0);
-    t1 = Math.min(t1, r1);
+    const ra = (y0 - ay) / dy;
+    const rb = (y1 - ay) / dy;
+    t0 = Math.max(t0, Math.min(ra, rb));
+    t1 = Math.min(t1, Math.max(ra, rb));
     if (t0 > t1) return false;
   }
   return true;
@@ -101,6 +99,15 @@ const RANGED_SPIN = 1100; // deg/s
 /** Charger: how far from the hero it stops after the shield rush, and the rush time. */
 const CHARGE_STOP = 54;
 const CHARGE_RUSH_MS = 170;
+/** Boss patterns (stage bosses only): seconds after the boss has taken its place before the first slam / summon, so they never open the fight. */
+const SLAM_FIRST_DELAY = 5;
+const SUMMON_FIRST_DELAY = 8;
+/** The slam circle is drawn as a ground ellipse this much flatter than wide (the same ellipse decides who is hit). */
+const SLAM_SQUASH = 0.38;
+/** Seal glows this long before the minion steps out; the enrage crouch lasts this long. */
+const SEAL_MS = 700;
+const ENRAGE_MS = 650;
+const ENRAGE_TINT = 0x4a0d14; // body only, the cape keeps its colour
 const DODGE_COLOR = '#7fe0d0'; // 회피: pale jade, apart from the grey 빗나감
 const HERO_GLOW = 0xeaf6ff; // pale katana trail
 /** Swing-trail colour per weapon family (sword blue-grey, staff pale teal, claw rust). */
@@ -212,9 +219,23 @@ interface Enemy {
   laneY: number;
   color: number;
   kind: EnemyKind;
+  /** Summoned by a boss: no kill credit, no gold. */
+  minion?: boolean;
+  /** Boss only: busy with a pattern (slam telegraph, enrage), so it takes no normal attack turn meanwhile. */
+  casting?: boolean;
+  enraged?: boolean;
   /** Charger only: the ground warning fan while it lasts, and whether a charge is under way (blocks a second one). */
   fan?: Phaser.GameObjects.Graphics;
   charging?: boolean;
+}
+
+/** A summon seal burning on the ground: ms left until the minion steps out, and where. */
+interface Seal {
+  g: Phaser.GameObjects.Graphics;
+  left: number;
+  side: 1 | -1;
+  x: number;
+  y: number;
 }
 
 /** A thrown star in flight: aimed at where the hero stood when it left the hand. */
@@ -249,6 +270,13 @@ export class BattleScene extends Phaser.Scene {
 
   private enemies: Enemy[] = [];
   private shots: Shot[] = [];
+  /** Boss pattern state: cooldown timers (s), the live slam circle and the summon seals. */
+  private bossFx = { slamCd: 0, summonCd: 0, enrageLeft: 0, placed: false };
+  /** `bossPatternsAt` for the current boss, looked up once when it appears. */
+  private bossPat = { slam: false, summon: false, enrage: false };
+  /** Pattern timers run on the update step (ms left), not on the scene Clock: a hitstop holds them until it is over. */
+  private slam: { g: Phaser.GameObjects.Graphics; left: number; cx: number; cy: number } | null = null;
+  private seals: Seal[] = [];
   /** A dungeon run just ended and its clean-up is pending: nothing may still hurt the hero (the clean-up timer runs after hit marks). */
   private endingRun = false;
   /** Generation of the latest dungeon end/start: an older clean-up callback must not touch what came after it. */
@@ -307,6 +335,8 @@ export class BattleScene extends Phaser.Scene {
   create(): void {
     this.fx = new FxPool(this);
     this.shots = [];
+    this.slam = null;
+    this.seals = [];
     this.endingRun = false;
     // backdrop: fixed sky, then far / mid / near / ground strips (the opening place is preloaded by BootScene)
     this.place = placeFor(stageInfo(store.state.stage).chapter);
@@ -726,10 +756,14 @@ export class BattleScene extends Phaser.Scene {
     return boss ? { hp: info.bossHp, atk: info.bossAtk } : { hp: info.mobHp, atk: info.mobAtk };
   }
 
-  private spawnEnemy(boss: boolean, slot: number, side: 1 | -1 = 1, kind: EnemyKind = 'melee'): void {
+  private spawnEnemy(boss: boolean, slot: number, side: 1 | -1 = 1, kind: EnemyKind = 'melee', minion = false): void {
     const base = this.enemyNumbers(boss);
     const def = ENEMY_KINDS[kind];
-    const nums = kind === 'melee' ? base : { hp: base.hp.mul(def.hpMul), atk: base.atk.mul(def.atkMul) };
+    const nums = minion
+      ? { hp: base.hp.mul(BOSS_PATTERNS.summon.minionHpMul), atk: base.atk.mul(BOSS_PATTERNS.summon.minionAtkMul) }
+      : kind === 'melee'
+        ? base
+        : { hp: base.hp.mul(def.hpMul), atk: base.atk.mul(def.atkMul) };
     // enemy clan: straw-hat spearmen, masked ninja with kunai, helmeted samurai; the boss is a club-wielding oni
     const kinds: [HeadKind, WeaponKind][] =
       this.dungeon?.kind === 'gold'
@@ -772,7 +806,12 @@ export class BattleScene extends Phaser.Scene {
       laneY,
       color,
       kind,
+      minion,
     };
+    if (boss && !this.dungeon) {
+      this.bossFx = { slamCd: SLAM_FIRST_DELAY, summonCd: SUMMON_FIRST_DELAY, enrageLeft: 0, placed: false };
+      this.bossPat = bossPatternsAt(store.state.stage);
+    }
     if (kind === 'charger') this.drawShield(e);
     if (boss) {
       root.setScale(0.3);
@@ -906,7 +945,7 @@ export class BattleScene extends Phaser.Scene {
     const hold = e.stick.frozen ? 80 : 0; // let the killing blow land before it flies
     this.time.delayedCall(hold, () => this.toRagdoll(e));
     const run = this.dungeon;
-    this.coins.explode(run?.kind === 'gold' ? 12 : e.boss ? 26 : 4, e.root.x, e.root.y - 40);
+    if (!e.minion) this.coins.explode(run?.kind === 'gold' ? 12 : e.boss ? 26 : 4, e.root.x, e.root.y - 40);
     if (run) {
       store.state.counters.kills += 1;
       if (run.kind === 'gold') {
@@ -918,11 +957,13 @@ export class BattleScene extends Phaser.Scene {
       }
     } else if (e.boss) {
       this.bossActive = false;
+      this.cancelBossPatterns();
+      this.dismissMinions();
       bossKilled(store.state);
       this.finisher('K.O.!', '#ffd23f');
       this.applyPalette();
-    } else {
-      mobKilled(store.state);
+    } else if (!e.minion) {
+      mobKilled(store.state); // (a summoned minion is no kill: no count, no gold, no quest progress)
     }
     store.changed();
   }
@@ -959,6 +1000,7 @@ export class BattleScene extends Phaser.Scene {
   private clearEnemies(): void {
     this.closeHold();
     this.dropShots();
+    this.cancelBossPatterns();
     for (const e of this.enemies) {
       this.clearFan(e);
       if (!e.dead) {
@@ -1272,7 +1314,7 @@ export class BattleScene extends Phaser.Scene {
    */
   private enemyTurns(alive: Enemy[], dt: number): void {
     const ready = (e: Enemy) =>
-      (e.slot < ATTACKERS_PER_SIDE || e.boss) && this.engaged(e) && Math.abs(e.root.y - e.laneY) < 2;
+      (e.slot < ATTACKERS_PER_SIDE || e.boss) && !e.casting && this.engaged(e) && Math.abs(e.root.y - e.laneY) < 2;
     const turns = { [1]: [] as Enemy[], [-1]: [] as Enemy[] };
     for (const e of alive) if (ready(e)) turns[e.side].push(e);
     const sides = (turns[1].length > 0 ? 1 : 0) + (turns[-1].length > 0 ? 1 : 0) || 1;
@@ -1283,7 +1325,8 @@ export class BattleScene extends Phaser.Scene {
         continue;
       }
       const boss = list.some((e) => e.boss);
-      const interval = boss ? BOSS_ATTACK_INTERVAL : MOB_ATTACK_INTERVAL;
+      const raged = list.some((e) => e.boss && e.enraged);
+      const interval = (boss ? BOSS_ATTACK_INTERVAL : MOB_ATTACK_INTERVAL) * (raged ? BOSS_PATTERNS.enrage.intervalMul : 1);
       if (Number.isNaN(this.sideTimer[side])) this.sideTimer[side] = interval * (0.6 + this.rng() * 0.6);
       this.sideTimer[side] -= dt;
       if (this.sideTimer[side] > 0) continue;
@@ -1300,14 +1343,15 @@ export class BattleScene extends Phaser.Scene {
   }
 
   /** The hero is hit by a blow that already passed its position check: dodge first, then damage. */
-  private strikeHero(e: Enemy, shake = 0): void {
+  private strikeHero(e: Enemy, shake = 0, dmgMul = 1): void {
     const stats = store.stats();
     // (no rng draw at all while the stat is 0, so the combat sequence stays what it was before the stat)
     if (stats.dodge > 0 && rollDodge(stats, this.rng)) {
       this.damageText(this.hero.root.x, this.heroFootY - 110 * HK, '회피', 'dodge');
       return;
     }
-    this.heroHp = this.heroHp.sub(e.atk);
+    const dmg = dmgMul === 1 ? e.atk : e.atk.mul(dmgMul);
+    this.heroHp = this.heroHp.sub(dmg);
     this.hero.flash(0xff3b3b, 90);
     if (!this.hero.busy) {
       this.hero.play([
@@ -1315,7 +1359,7 @@ export class BattleScene extends Phaser.Scene {
         [POSES.idle, 160],
       ]);
     }
-    this.damageText(this.hero.root.x, this.heroFootY - 200 * HK, e.atk.format(), 'hurt');
+    this.damageText(this.hero.root.x, this.heroFootY - 200 * HK, dmg.format(), 'hurt');
     if (e.boss) this.cameras.main.shake(140, 0.007);
     else if (shake > 0) this.cameras.main.shake(140, shake);
     if (this.heroHp.cmp(Big.ZERO) <= 0) this.onHeroDeath();
@@ -1415,6 +1459,187 @@ export class BattleScene extends Phaser.Scene {
     }
   }
 
+  // ---------- boss patterns (stage bosses, ACT-A4) ----------
+
+  /**
+   * Cooldowns count from a pattern's own impact / appearance and keep running while the OTHER pattern is telegraphing;
+   * a pattern that comes due while another is still telegraphing (or the boss is enraging) waits until it is over
+   * (slam first if both are due). Everything counts the update step's dt, so a hitstop or a pause holds it all.
+   */
+  private tickBoss(dt: number): void {
+    if (!this.bossActive || this.dungeon || this.heroDead) return;
+    const boss = this.enemies.find((e) => e.boss && !e.dead);
+    if (!boss) return;
+    const fx = this.bossFx;
+    // the first-pattern delays start once the boss has first stood in place; after that a shove from the hero never stops a clock
+    if (!fx.placed) {
+      if (!this.engaged(boss)) return;
+      fx.placed = true;
+    }
+    const ms = dt * 1000;
+    if (this.slam && (this.slam.left -= ms) <= 0) this.slamImpact(boss);
+    for (let i = this.seals.length - 1; i >= 0; i--) {
+      const seal = this.seals[i];
+      if (seal && (seal.left -= ms) <= 0) this.sealOpens(boss, seal);
+    }
+    if (fx.enrageLeft > 0 && (fx.enrageLeft -= ms) <= 0) {
+      boss.casting = false;
+      boss.stick.play([[POSES.idle, 120]]);
+    }
+    if (this.bossPat.slam && !this.slam) fx.slamCd -= dt;
+    if (this.bossPat.summon && this.seals.length === 0) fx.summonCd -= dt;
+    // a new pattern needs the boss in place (not mid-shove) and nothing else telegraphing
+    if (this.slam || this.seals.length > 0 || boss.casting || !this.engaged(boss)) return;
+    if (this.bossPat.enrage && !boss.enraged && shouldEnrage(store.state.stage, boss.hp.ratio(boss.maxHp), false)) return this.enrageBoss(boss);
+    if (this.bossPat.slam && fx.slamCd <= 0) return this.startSlam(boss);
+    if (this.bossPat.summon && fx.summonCd <= 0) {
+      const n = summonCount(store.state.stage, this.aliveEnemies().length);
+      if (n > 0) this.startSummon(boss, n);
+      else fx.summonCd = 1; // no room: look again soon
+    }
+  }
+
+  /** Ink circle on the ground under the hero, darkening for telegraphMs, then the slam: hero centre inside it = hit. */
+  private startSlam(boss: Enemy): void {
+    const S = BOSS_PATTERNS.slam;
+    const cx = this.hero.root.x;
+    const cy = this.heroFootY;
+    const R = S.radiusPx;
+    const ry = R * SLAM_SQUASH;
+    const g = this.add.graphics().setDepth(depthOf(cy) - 0.1);
+    g.fillStyle(INK, 0.55).fillEllipse(cx, cy, R * 2, ry * 2);
+    g.lineStyle(3, INK, 0.9).strokeEllipse(cx, cy, R * 2, ry * 2);
+    g.setAlpha(0.25);
+    this.tweens.add({ targets: g, alpha: 1, duration: S.telegraphMs });
+    this.slam = { g, left: S.telegraphMs, cx, cy };
+    boss.casting = true;
+    boss.stick.play([
+      [POSES.raise, S.telegraphMs - 70],
+      [POSES.smash, 70],
+    ]);
+  }
+
+  private slamImpact(boss: Enemy): void {
+    const slam = this.slam;
+    if (!slam) return;
+    const S = BOSS_PATTERNS.slam;
+    const { g, cx, cy } = slam;
+    const R = S.radiusPx;
+    const ry = R * SLAM_SQUASH;
+    this.slam = null;
+    boss.casting = false;
+    this.bossFx.slamCd = S.cooldownSec; // the next one counts from this impact
+    this.tweens.killTweensOf(g);
+    g.setAlpha(1).clear().lineStyle(4, INK, 1).strokeEllipse(cx, cy, R * 2, ry * 2);
+    this.tweens.add({ targets: g, alpha: 0, delay: 160, duration: 260, onComplete: () => g.destroy() });
+    this.smokePuff(cx, cy - 8, 5, 0x5a5560);
+    boss.stick.play([[POSES.idle, 200]]);
+    if (!this.canHurt(boss)) return;
+    const dx = (this.hero.root.x - cx) / R;
+    const dy = (this.heroFootY - cy) / ry;
+    // (the screen shake belongs to a blow that really lands: strikeHero adds it for the boss, a dodge shakes nothing)
+    if (dx * dx + dy * dy <= 1) this.strikeHero(boss, 0, S.dmgMul);
+  }
+
+  /** Free melee slots on a side right now (alive melee, minions and the boss count; ranged keep their own rows). */
+  private freeSlots(side: 1 | -1, reserved: number): number {
+    let used = reserved;
+    for (const e of this.enemies) if (!e.dead && e.kind !== 'ranged' && e.side === side) used++;
+    return MAX_PER_SIDE - used;
+  }
+
+  /** Up to n ink seals on free ground (the boss's side first, then the other, alternating); none when both sides are full. */
+  private startSummon(boss: Enemy, n: number): void {
+    const reserved = { [1]: 0, [-1]: 0 };
+    for (let i = 0; i < n; i++) {
+      let side: 1 | -1 = i % 2 === 0 ? boss.side : (-boss.side as 1 | -1);
+      if (this.freeSlots(side, reserved[side]) <= 0) side = (-side as 1 | -1);
+      if (this.freeSlots(side, reserved[side]) <= 0) break; // both sides full: fewer minions this time
+      const slot = MAX_PER_SIDE - this.freeSlots(side, reserved[side]);
+      reserved[side]++;
+      const x = HERO_X + side * slotDxOf('melee', slot);
+      const y = GROUND_Y + slotDyOf('melee', slot);
+      const g = this.add.graphics().setDepth(depthOf(y) - 0.1);
+      g.lineStyle(3, INK, 0.95).strokeEllipse(x, y, 76, 30).strokeEllipse(x, y, 44, 17);
+      g.fillStyle(0xa8301c, 0.7).fillRect(x - 6, y - 3, 12, 6);
+      g.setAlpha(0.3);
+      this.tweens.add({ targets: g, alpha: 1, duration: SEAL_MS });
+      this.seals.push({ g, left: SEAL_MS, side, x, y });
+    }
+    if (this.seals.length === 0) {
+      this.bossFx.summonCd = 1;
+      return;
+    }
+    boss.stick.play([
+      [POSES.raise, 300],
+      [POSES.idle, 200],
+    ]);
+  }
+
+  /** The seal burns out: smoke, and a minion steps out on a slot that is free NOW (never on top of someone). */
+  private sealOpens(boss: Enemy, seal: Seal): void {
+    this.seals.splice(this.seals.indexOf(seal), 1);
+    this.tweens.killTweensOf(seal.g);
+    seal.g.destroy();
+    this.smokePuff(seal.x, seal.y - 40, 6, 0x3a3340);
+    if (this.seals.length === 0) this.bossFx.summonCd = BOSS_PATTERNS.summon.cooldownSec; // the next one counts from this appearance
+    if (!this.bossActive || boss.dead || summonCount(store.state.stage, this.aliveEnemies().length) <= 0) return;
+    let side = seal.side;
+    if (this.freeSlots(side, 0) <= 0) side = (-side as 1 | -1);
+    if (this.freeSlots(side, 0) <= 0) return;
+    const slot = MAX_PER_SIDE - this.freeSlots(side, 0);
+    this.spawnEnemy(false, slot, side, 'melee', true);
+    const m = this.enemies[this.enemies.length - 1];
+    m.root.x = this.stopX(m);
+    m.root.y = m.laneY;
+    m.stick.mode = 'idle';
+    m.root.setAlpha(0);
+    this.tweens.add({ targets: m.root, alpha: 1, duration: 220 });
+  }
+
+  /** Once, when the boss is below the HP line: crouch, ink spreads from the feet, the body turns blood-dark. */
+  private enrageBoss(boss: Enemy): void {
+    boss.enraged = true;
+    boss.casting = true;
+    this.bossFx.enrageLeft = ENRAGE_MS;
+    boss.atk = boss.atk.mul(BOSS_PATTERNS.enrage.atkMul);
+    // the tint is part of the body: a ragdoll made from it keeps the enraged colour (the boss dies as it fought)
+    boss.stick.tint = ENRAGE_TINT;
+    boss.stick.play([[POSES.brace, ENRAGE_MS]]);
+    this.inkStamp(boss.root.x, boss.laneY - 4, 'splash', INK, { s: 1.1, to: 2.4, a: 0.9, sy: 0.45, dur: ENRAGE_MS, ang: 0 });
+    this.smokePuff(boss.root.x, boss.laneY - 30, 6, 0x2a1418);
+    this.cameras.main.shake(220, 0.006);
+    this.stamp('광폭화!', '#ff4d4d');
+  }
+
+  /** Drop every unfinished pattern effect at once (boss gone, hero down, field cleared, scene restart). */
+  private cancelBossPatterns(): void {
+    if (this.slam) {
+      this.tweens.killTweensOf(this.slam.g);
+      this.slam.g.destroy();
+      this.slam = null;
+    }
+    for (const seal of this.seals) {
+      this.tweens.killTweensOf(seal.g);
+      seal.g.destroy();
+    }
+    this.seals.length = 0;
+    this.bossFx.enrageLeft = 0;
+    for (const e of this.enemies) e.casting = false;
+  }
+
+  /** The boss is gone: its minions leave with it, unrewarded. */
+  private dismissMinions(): void {
+    for (const e of this.enemies) {
+      if (!e.minion || e.dead) continue;
+      e.dead = true;
+      this.dropShots(e);
+      e.hpBar.clear();
+      this.smokePuff(e.root.x, e.root.y - 50, 4, 0x3a3340);
+      this.tweens.add({ targets: e.root, alpha: 0, duration: 250, onComplete: () => e.stick.destroy() });
+    }
+  }
+
   /** Shield bearer: braces low with a fan on the ground for ENEMY_KINDS.charger.telegraphMs, then shoves in. */
   private chargeAttack(e: Enemy): void {
     if (e.charging) return;
@@ -1474,6 +1699,8 @@ export class BattleScene extends Phaser.Scene {
   private onHeroDeath(): void {
     this.heroDead = true;
     this.heroHp = Big.ZERO;
+    this.cancelBossPatterns();
+    this.dismissMinions(); // no minion keeps fighting over a fallen hero
     this.dropShots(); // nothing in the air or on the ground warns of a blow that can no longer land
     for (const e of this.enemies) this.clearFan(e);
     if (this.dungeon) this.endDungeon(false); // dying in a dungeon just ends the run
@@ -1818,6 +2045,7 @@ export class BattleScene extends Phaser.Scene {
     }
     if (!this.heroDead) this.enemyTurns(alive, dt);
     this.updateShots(dtMs);
+    this.tickBoss(dt);
 
     // hero follows its depth lane (fast), plus any jump offset; draw order by foot y
     if (!this.heroDead) {
