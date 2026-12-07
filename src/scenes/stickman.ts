@@ -84,6 +84,9 @@ export const POSES = {
   // enemy attack: raise then smash
   raise: pose({ lean: -12, aF: 165, eF: 15, w: 10, lF: 26, kF: -10, lB: -24 }),
   smash: pose({ lean: 26, hipY: 4, aF: 70, eF: 10, w: 10, lF: 40, kF: -25, lB: -32, kB: -10 }),
+  // charger: braced low behind the shield (warning), then shoulder-first rush
+  brace: pose({ lean: 16, hipY: 12, aF: 88, eF: 0, aB: 55, eB: 20, w: 0, lF: 46, kF: -34, lB: -36, kB: -14 }),
+  rush: pose({ lean: 36, hipY: 8, aF: 98, eF: 0, aB: 60, eB: 15, w: 0, lF: 54, kF: -26, lB: -46, kB: -8 }),
   // whirlwind: arms out
   whirl: pose({ lean: 0, hipY: 6, aB: -95, eB: 0, aF: 95, eF: 0, w: 0, lF: 32, kF: -20, lB: -32, kB: -20 }),
 };

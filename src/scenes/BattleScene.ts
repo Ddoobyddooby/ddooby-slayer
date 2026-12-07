@@ -1,8 +1,8 @@
 import Phaser from 'phaser';
 import { Big } from '../core/bignum';
-import { SKILLS, STAGE, type SkillId } from '../core/balance';
+import { ENEMY_KINDS, SKILLS, STAGE, type EnemyKind, type SkillId } from '../core/balance';
 import { bossFailed, bossKilled, bossReady, heroDied, mobKilled, tickPassive } from '../core/actions';
-import { rollAttack, skillDamage, skillDef, stageInfo } from '../core/formulas';
+import { rollAttack, rollDodge, skillDamage, skillDef, stageInfo, waveKinds } from '../core/formulas';
 import {
   DUNGEON,
   canEnter,
@@ -47,6 +47,29 @@ const SLOTS: { dx: number; dy: number }[] = [
   { dx: 152, dy: 10 },
   { dx: 184, dy: -12 },
 ];
+/** Does the segment (ax,ay)-(bx,by) touch the box? (Liang-Barsky clip.) */
+const segHitsBox = (ax: number, ay: number, bx: number, by: number, x0: number, y0: number, x1: number, y1: number): boolean => {
+  let t0 = 0;
+  let t1 = 1;
+  const dx = bx - ax;
+  const dy = by - ay;
+  for (const [p, q] of [[-dx, ax - x0], [dx, x1 - ax], [-dy, ay - y0], [dy, y1 - ay]]) {
+    if (p === 0) {
+      if (q < 0) return false;
+    } else {
+      const r = q / p;
+      if (p < 0) t0 = Math.max(t0, r);
+      else t1 = Math.min(t1, r);
+      if (t0 > t1) return false;
+    }
+  }
+  return true;
+};
+/** Stand distance / depth lane of a slot: melee fill the ring, ranged keep to their own back rows. */
+const slotDxOf = (kind: EnemyKind, slot: number): number =>
+  kind === 'ranged' ? RANGED_SLOTS[Math.min(slot, RANGED_SLOTS.length - 1)].dx : SLOTS[Math.min(slot, SLOTS.length - 1)].dx;
+const slotDyOf = (kind: EnemyKind, slot: number): number =>
+  kind === 'ranged' ? RANGED_SLOTS[Math.min(slot, RANGED_SLOTS.length - 1)].dy : SLOTS[Math.min(slot, SLOTS.length - 1)].dy;
 /** Enemies per side that attack at once (the rest wait their turn). */
 const ATTACKERS_PER_SIDE = 3;
 const RUN_SPEED = 280; // px/s world scroll while no enemy is engaged
@@ -54,7 +77,20 @@ const MOB_ATTACK_INTERVAL = 1.4;
 const BOSS_ATTACK_INTERVAL = 1.8;
 const HERO_COLOR = 0x182236; // deep indigo from the character sheet
 /** Enemy body colours by kind, taken from the enemy sheet. */
-const ENEMY_COLOR = { jingasa: 0x403331, mask: 0x223b40, kabuto: 0x312f47, oni: 0x492e3d } as const;
+const ENEMY_COLOR = { jingasa: 0x403331, mask: 0x223b40, kabuto: 0x312f47, oni: 0x492e3d, ranged: 0x1b5757, charger: 0x5a4126 } as const;
+/** Ranged enemies stand behind the melee ring, not in its slots: distance from the hero and depth lane per rank (0 = first). */
+const RANGED_SLOTS: { dx: number; dy: number }[] = [
+  { dx: 236, dy: -12 },
+  { dx: 268, dy: -30 },
+];
+/** Thrown star: scene px/s along a straight line, how close (px, x only) the hero must still stand to the aim point on arrival, and the spin. */
+const RANGED_SPEED = 520;
+const RANGED_HIT_HALF = 30;
+const RANGED_SPIN = 1100; // deg/s
+/** Charger: how far from the hero it stops after the shield rush, and the rush time. */
+const CHARGE_STOP = 54;
+const CHARGE_RUSH_MS = 170;
+const DODGE_COLOR = '#7fe0d0'; // 회피: pale jade, apart from the grey 빗나감
 const HERO_GLOW = 0xeaf6ff; // pale katana trail
 /** Swing-trail colour per weapon family (sword blue-grey, staff pale teal, claw rust). */
 const FAMILY_GLOW: Record<HeroFamily, number> = { sword: HERO_GLOW, staff: 0xb4e3d2, claw: 0xe6a79b };
@@ -120,7 +156,7 @@ const HEAVY_ORDER: HeavyMove[] = ['jump', 'thrust', 'rise', 'kick'];
 
 const FONT = 'Jua, "Arial Rounded MT Bold", sans-serif';
 
-type DmgKind = 'normal' | 'heavy' | 'crit' | 'skill' | 'hurt' | 'gold' | 'miss';
+type DmgKind = 'normal' | 'heavy' | 'crit' | 'skill' | 'hurt' | 'gold' | 'miss' | 'dodge';
 
 /** How a hit moves its victim: shove distance, pop into the air, and launch strength if it kills. */
 interface HitFx {
@@ -164,6 +200,28 @@ interface Enemy {
   /** Foot y of the lane it is walking to / standing in. */
   laneY: number;
   color: number;
+  kind: EnemyKind;
+  /** Charger only: the ground warning fan while it lasts, and whether a charge is under way (blocks a second one). */
+  fan?: Phaser.GameObjects.Graphics;
+  charging?: boolean;
+}
+
+/** A thrown star in flight: aimed at where the hero stood when it left the hand. */
+interface Shot {
+  img: Phaser.GameObjects.Image;
+  e: Enemy;
+  x0: number;
+  y0: number;
+  tx: number;
+  ty: number;
+  /** Where it was before this step (the swept segment is tested against the hero's current spot). */
+  px: number;
+  py: number;
+  /** Seconds in flight and seconds until it reaches the aim point. */
+  t: number;
+  T: number;
+  /** Set once it has passed the aim point: it flies on and fades. */
+  past: boolean;
 }
 
 interface DmgText {
@@ -181,6 +239,11 @@ export class BattleScene extends Phaser.Scene {
   private comboNum!: Phaser.GameObjects.Text;
 
   private enemies: Enemy[] = [];
+  private shots: Shot[] = [];
+  /** A dungeon run just ended and its clean-up is pending: nothing may still hurt the hero (the clean-up timer runs after hit marks). */
+  private endingRun = false;
+  /** Generation of the latest dungeon end/start: an older clean-up callback must not touch what came after it. */
+  private runGen = 0;
   private heroHp: Big = Big.ONE;
   private lastMaxHp: Big | null = null;
   private passiveAcc = 0;
@@ -234,6 +297,8 @@ export class BattleScene extends Phaser.Scene {
 
   create(): void {
     this.fx = new FxPool(this);
+    this.shots = [];
+    this.endingRun = false;
     // backdrop: fixed sky, then far / mid / near / ground strips (the opening place is preloaded by BootScene)
     this.place = placeFor(stageInfo(store.state.stage).chapter);
     this.backdrop = new Backdrop(this, this.place, VIEW_W, VIEW_H);
@@ -351,6 +416,7 @@ export class BattleScene extends Phaser.Scene {
       hurt: { size: 30, fill: '#ff4d4d', stroke: '#ffffff', sw: 6, pop: 1.6 },
       gold: { size: 30, fill: '#ffd23f', stroke: '#5a3d00', sw: 7, pop: 1.8 },
       miss: { size: 22, fill: '#9aa0a6', stroke: '#16161d', sw: 5, pop: 1 },
+      dodge: { size: 22, fill: DODGE_COLOR, stroke: '#0f2a28', sw: 5, pop: 1 },
     }[kind];
   }
 
@@ -621,8 +687,19 @@ export class BattleScene extends Phaser.Scene {
   private spawnWave(n: number): void {
     const left = Math.min(MAX_PER_SIDE, Math.floor(n / 2) + (this.rng() < 0.3 && n > 2 ? -1 : 0));
     const right = Math.min(MAX_PER_SIDE, n - left);
-    for (let i = 0; i < right; i++) this.spawnEnemy(false, i, 1);
-    for (let i = 0; i < left; i++) this.spawnEnemy(false, i, -1);
+    // the stage waves mix in other kinds once unlocked (before that no extra rng is drawn: waves stay as they were)
+    const stage = store.state.stage;
+    const kinds: EnemyKind[] =
+      !this.dungeon && stage >= ENEMY_KINDS.ranged.unlockStage ? waveKinds(stage, right + left, this.rng) : [];
+    let k = 0;
+    const rank = { [1]: 0, [-1]: 0 };
+    for (const [side, count] of [[1, right], [-1, left]] as const) {
+      for (let i = 0; i < count; i++) {
+        const kind = kinds[k++] ?? 'melee';
+        // ranged ranks count only among themselves; the melee fill slots 0.. in order
+        this.spawnEnemy(false, kind === 'ranged' ? rank[side]++ : i, side, kind);
+      }
+    }
   }
 
   /** HP/ATK for a new enemy: dungeon numbers while in a run, stage numbers otherwise. */
@@ -640,17 +717,21 @@ export class BattleScene extends Phaser.Scene {
     return boss ? { hp: info.bossHp, atk: info.bossAtk } : { hp: info.mobHp, atk: info.mobAtk };
   }
 
-  private spawnEnemy(boss: boolean, slot: number, side: 1 | -1 = 1): void {
-    const nums = this.enemyNumbers(boss);
+  private spawnEnemy(boss: boolean, slot: number, side: 1 | -1 = 1, kind: EnemyKind = 'melee'): void {
+    const base = this.enemyNumbers(boss);
+    const def = ENEMY_KINDS[kind];
+    const nums = kind === 'melee' ? base : { hp: base.hp.mul(def.hpMul), atk: base.atk.mul(def.atkMul) };
     // enemy clan: straw-hat spearmen, masked ninja with kunai, helmeted samurai; the boss is a club-wielding oni
     const kinds: [HeadKind, WeaponKind][] =
       this.dungeon?.kind === 'gold'
         ? [['mask', 'kunai'], ['mask', 'kunai'], ['jingasa', 'katana']] // vault thieves
         : [['jingasa', 'spear'], ['mask', 'kunai'], ['kabuto', 'katana'], ['jingasa', 'spear'], ['mask', 'katana']];
-    const [head, weapon] = kinds[Math.floor(this.rng() * kinds.length)];
-    const color = boss ? ENEMY_COLOR.oni : head === 'kabuto' ? ENEMY_COLOR.kabuto : head === 'mask' ? ENEMY_COLOR.mask : ENEMY_COLOR.jingasa;
+    let [head, weapon] = kinds[Math.floor(this.rng() * kinds.length)];
+    if (kind === 'ranged') [head, weapon] = ['jingasa', 'none']; // teal straw-hat thrower: hands free for stars
+    else if (kind === 'charger') [head, weapon] = ['kabuto', 'none']; // shield bearer: the shield is drawn on the root
+    const color = boss ? ENEMY_COLOR.oni : kind !== 'melee' ? ENEMY_COLOR[kind] : head === 'kabuto' ? ENEMY_COLOR.kabuto : head === 'mask' ? ENEMY_COLOR.mask : ENEMY_COLOR.jingasa;
     const startX = side > 0 ? VIEW_W + 60 + slot * MOB_SPACING : -60 - slot * MOB_SPACING;
-    const laneY = GROUND_Y + SLOTS[Math.min(slot, SLOTS.length - 1)].dy;
+    const laneY = GROUND_Y + slotDyOf(kind, slot);
     const stick = new Stickman(this, startX, laneY, {
       color,
       facing: side > 0 ? -1 : 1,
@@ -681,7 +762,9 @@ export class BattleScene extends Phaser.Scene {
       scale,
       laneY,
       color,
+      kind,
     };
+    if (kind === 'charger') this.drawShield(e);
     if (boss) {
       root.setScale(0.3);
       this.tweens.add({ targets: root, scale, duration: 500, ease: 'Back.Out' });
@@ -690,6 +773,16 @@ export class BattleScene extends Phaser.Scene {
     }
     this.enemies.push(e);
     this.drawHpBar(e);
+  }
+
+  /** The charger's square shield, held out in front (toward the hero side). */
+  private drawShield(e: Enemy): void {
+    const g = this.add.graphics();
+    const x = -e.side * 30;
+    g.fillStyle(0x3b2a18, 1).fillRoundedRect(x - 9, -92, 18, 46, 3);
+    g.fillStyle(0x8a6a3c, 1).fillRoundedRect(x - 6, -89, 12, 40, 2);
+    g.fillStyle(0x3b2a18, 1).fillRect(x - 6, -72, 12, 3);
+    e.stick.root.add(g);
   }
 
   private drawHpBar(e: Enemy): void {
@@ -721,7 +814,7 @@ export class BattleScene extends Phaser.Scene {
   }
 
   private stopX(e: Enemy): number {
-    return HERO_X + e.side * SLOTS[Math.min(e.slot, SLOTS.length - 1)].dx;
+    return HERO_X + e.side * slotDxOf(e.kind, e.slot);
   }
 
   private engaged(e: Enemy): boolean {
@@ -782,6 +875,8 @@ export class BattleScene extends Phaser.Scene {
 
   private killEnemy(e: Enemy): void {
     e.dead = true;
+    this.dropShots(e);
+    this.clearFan(e);
     e.hpBar.clear();
     e.stick.mode = 'ko';
     e.stick.play([]);
@@ -854,7 +949,9 @@ export class BattleScene extends Phaser.Scene {
 
   private clearEnemies(): void {
     this.closeHold();
+    this.dropShots();
     for (const e of this.enemies) {
+      this.clearFan(e);
       if (!e.dead) {
         e.dead = true;
         this.tweens.add({ targets: e.root, alpha: 0, duration: 250, onComplete: () => e.stick.destroy() });
@@ -1184,11 +1281,49 @@ export class BattleScene extends Phaser.Scene {
       const who = list.reduce((a, b) => (b.lastAtk < a.lastAtk ? b : a));
       who.lastAtk = this.game.loop.time;
       this.enemyAttack(who);
-      this.sideTimer[side] = interval * sides;
+      this.sideTimer[side] = interval * sides * ENEMY_KINDS[who.kind].intervalMul;
     }
   }
 
+  /** Can an enemy blow still hurt the hero? Not after the hero fell, nor once a dungeon run has ended (its clean-up only runs later). */
+  private canHurt(e: Enemy): boolean {
+    return !e.dead && !this.heroDead && !this.endingRun;
+  }
+
+  /** The hero is hit by a blow that already passed its position check: dodge first, then damage. */
+  private strikeHero(e: Enemy, shake = 0): void {
+    const stats = store.stats();
+    // (no rng draw at all while the stat is 0, so the combat sequence stays what it was before the stat)
+    if (stats.dodge > 0 && rollDodge(stats, this.rng)) {
+      this.damageText(this.hero.root.x, this.heroFootY - 110 * HK, '회피', 'dodge');
+      return;
+    }
+    this.heroHp = this.heroHp.sub(e.atk);
+    this.hero.flash(0xff3b3b, 90);
+    if (!this.hero.busy) {
+      this.hero.play([
+        [POSES.hurt, 50],
+        [POSES.idle, 160],
+      ]);
+    }
+    this.damageText(this.hero.root.x, this.heroFootY - 200 * HK, e.atk.format(), 'hurt');
+    if (e.boss) this.cameras.main.shake(140, 0.007);
+    else if (shake > 0) this.cameras.main.shake(140, shake);
+    if (this.heroHp.cmp(Big.ZERO) <= 0) this.onHeroDeath();
+  }
+
+  private showMiss(): void {
+    this.damageText(this.hero.root.x, this.heroFootY - 110 * HK, '빗나감', 'miss');
+  }
+
+  /** The hero is out of an enemy blow's reach: dashed to the far side, or too far from where the enemy struck. */
+  private outOfReach(e: Enemy, reachDx: number): boolean {
+    return (HERO_X - this.hero.root.x) * e.side > ENEMY_HIT_SLACK || Math.abs(e.root.x - this.hero.root.x) > reachDx + ENEMY_HIT_REACH_EXTRA;
+  }
+
   private enemyAttack(e: Enemy): void {
+    if (e.kind === 'ranged') return this.rangedAttack(e);
+    if (e.kind === 'charger') return this.chargeAttack(e);
     // the swing lands when the smash pose is reached (110+70 = 180ms, boss 160+70 = 230ms), on the enemy's own timeline
     e.stick.play([
       [POSES.raise, e.boss ? 160 : 110],
@@ -1198,30 +1333,151 @@ export class BattleScene extends Phaser.Scene {
     const windup = e.boss ? 230 : 180;
     this.tweens.add({ targets: e.root, x: e.root.x - e.side * (e.boss ? 40 : 26), duration: 90, delay: windup - 90, yoyo: true, ease: 'Quad.In' });
     const land = (): void => {
-      if (e.dead || this.heroDead) return;
+      if (!this.canHurt(e)) return;
       // the swing lands where the hero was standing: if the hero dashed off to the far side, it whiffs (the turn is still spent)
-      const slotDx = Math.abs(this.stopX(e) - HERO_X);
-      if ((HERO_X - this.hero.root.x) * e.side > ENEMY_HIT_SLACK || Math.abs(e.root.x - this.hero.root.x) > slotDx + ENEMY_HIT_REACH_EXTRA) {
-        this.damageText(this.hero.root.x, this.heroFootY - 110 * HK, '빗나감', 'miss');
-        return;
-      }
-      this.heroHp = this.heroHp.sub(e.atk);
-      this.hero.flash(0xff3b3b, 90);
-      if (!this.hero.busy) {
-        this.hero.play([
-          [POSES.hurt, 50],
-          [POSES.idle, 160],
-        ]);
-      }
-      this.damageText(this.hero.root.x, this.heroFootY - 200 * HK, e.atk.format(), 'hurt');
-      if (e.boss) this.cameras.main.shake(140, 0.007);
-      if (this.heroHp.cmp(Big.ZERO) <= 0) this.onHeroDeath();
+      if (this.outOfReach(e, Math.abs(this.stopX(e) - HERO_X))) return this.showMiss();
+      this.strikeHero(e);
     };
+  }
+
+  /** Back-row thrower: arm back, then a star flies straight at where the hero stands. */
+  private rangedAttack(e: Enemy): void {
+    e.stick.play([
+      [POSES.raise, 150, { cb: () => this.throwShot(e) }],
+      [POSES.smash, 70],
+      [POSES.idle, 220],
+    ]);
+  }
+
+  private throwShot(e: Enemy): void {
+    if (!this.canHurt(e)) return;
+    const x0 = e.root.x - e.side * 22 * e.scale;
+    const y0 = e.root.y - 92 * e.scale;
+    const tx = this.hero.root.x;
+    const ty = this.heroFootY - 90 * HK;
+    const len = Math.hypot(tx - x0, ty - y0);
+    // the star hits when it ENTERS the hero's hit box (RANGED_HIT_HALF either side of the aim point), so it is paced to
+    // enter at len/RANGED_SPEED, the same moment as a star that had to reach the aim point itself
+    const lead = len > 0 ? RANGED_HIT_HALF / Math.max(0.2, Math.abs(tx - x0) / len) : 0;
+    const speed = len > lead + 1 ? (RANGED_SPEED * (len - lead)) / len : RANGED_SPEED;
+    const T = len / speed;
+    const img = this.fx.acquire(x0, y0, 'shuriken').setDepth(16).setScale(0.8).setTint(0x2a8f86);
+    this.shots.push({ img, e, x0, y0, tx, ty, px: x0, py: y0, t: 0, T, past: false });
+  }
+
+  private releaseShot(sh: Shot): void {
+    this.fx.release(sh.img);
+    const i = this.shots.indexOf(sh);
+    if (i >= 0) this.shots.splice(i, 1);
+  }
+
+  /** Remove the stars of one enemy (it died) or of all (the field was cleared / the hero fell). */
+  private dropShots(e?: Enemy): void {
+    for (let i = this.shots.length - 1; i >= 0; i--) {
+      const sh = this.shots[i];
+      if (sh && (!e || sh.e === e)) this.releaseShot(sh);
+    }
+  }
+
+  private updateShots(dtMs: number): void {
+    if (this.shots.length === 0) return;
+    const dt = dtMs / 1000;
+    for (let i = this.shots.length - 1; i >= 0; i--) {
+      const sh = this.shots[i];
+      if (!sh) continue; // a hit that killed the hero cleared the list under us
+      sh.px = sh.img.x;
+      sh.py = sh.img.y;
+      sh.t += dt;
+      const k = sh.past ? sh.t / sh.T : Math.min(1, sh.t / sh.T);
+      sh.img.setPosition(sh.x0 + (sh.tx - sh.x0) * k, sh.y0 + (sh.ty - sh.y0) * k).setAngle(sh.t * RANGED_SPIN);
+      if (!sh.past) {
+        if (!this.canHurt(sh.e)) {
+          this.releaseShot(sh);
+          continue;
+        }
+        // one hit box (hero x +- RANGED_HIT_HALF, upper body) for the whole flight and for the aim point: did this
+        // step's segment touch the box where the hero stands NOW? (a segment test, so a long step cannot skip over)
+        const hx = this.hero.root.x;
+        const arrived = sh.t >= sh.T;
+        if (segHitsBox(sh.px, sh.py, sh.img.x, sh.img.y, hx - RANGED_HIT_HALF, this.heroFootY - 150 * HK, hx + RANGED_HIT_HALF, this.heroFootY - 20 * HK)) {
+          this.releaseShot(sh);
+          this.strikeHero(sh.e);
+          continue;
+        }
+        if (arrived) {
+          // it reached the aim point without ever crossing the hero
+          sh.past = true;
+          this.showMiss();
+        }
+      }
+      if (sh.past) {
+        sh.img.setAlpha(Math.max(0, 1 - (sh.t - sh.T) * 4));
+        if (sh.t - sh.T > 0.25) this.releaseShot(sh);
+      }
+    }
+  }
+
+  /** Shield bearer: braces low with a fan on the ground for ENEMY_KINDS.charger.telegraphMs, then shoves in. */
+  private chargeAttack(e: Enemy): void {
+    if (e.charging) return;
+    e.charging = true;
+    const warn = ENEMY_KINDS.charger.telegraphMs ?? 700;
+    const fan = this.add.graphics().setDepth(depthOf(e.laneY) - 0.05);
+    e.fan = fan;
+    const ex = e.root.x;
+    const ey = e.laneY;
+    const dir = -e.side;
+    const reach = Math.abs(ex - HERO_X) + 24;
+    const half = 30; // ground is drawn squashed: a 30px spread at the far end reads as a wide fan
+    const x1 = ex + dir * reach;
+    fan.fillStyle(0xa8301c, 0.55).fillTriangle(ex, ey, x1, ey - half, x1, ey + half);
+    fan.lineStyle(3, 0x5a1a10, 0.9).strokeTriangle(ex, ey, x1, ey - half, x1, ey + half);
+    fan.setAlpha(0.35);
+    this.tweens.add({ targets: fan, alpha: 1, duration: warn });
+    e.stick.play([[POSES.brace, warn]]);
+    const end = (): void => {
+      e.charging = false;
+      this.clearFan(e);
+      // cancelled mid-rush: walk back to the post (a dead one is handled by its ragdoll)
+      if (!e.dead && Math.abs(e.root.x - this.stopX(e)) > 1) {
+        e.stick.play([[POSES.idle, 120]]);
+        this.tweens.add({ targets: e.root, x: this.stopX(e), duration: 320, ease: 'Quad.Out' });
+      }
+    };
+    e.stick.after(warn, () => {
+      if (!this.canHurt(e)) return end();
+      this.clearFan(e);
+      e.stick.play([[POSES.rush, CHARGE_RUSH_MS + 200]]);
+      const contact = HERO_X + e.side * CHARGE_STOP;
+      this.tweens.add({ targets: e.root, x: contact, duration: CHARGE_RUSH_MS, ease: 'Quad.In' });
+      e.stick.after(CHARGE_RUSH_MS, () => {
+        if (!this.canHurt(e)) return end();
+        if (this.outOfReach(e, CHARGE_STOP)) this.showMiss();
+        else {
+          this.strikeHero(e, 0.006);
+          this.impactBurst(this.hero.root.x + e.side * 20, this.heroFootY - 60 * HK, true, 0xc98a4b);
+        }
+        // hold the shove a beat, then walk back to the post
+        e.stick.after(260, () => {
+          e.charging = false;
+          if (e.dead) return;
+          e.stick.play([[POSES.idle, 120]]);
+          this.tweens.add({ targets: e.root, x: this.stopX(e), duration: 320, ease: 'Quad.Out' });
+        });
+      });
+    });
+  }
+
+  private clearFan(e: Enemy): void {
+    e.fan?.destroy();
+    e.fan = undefined;
   }
 
   private onHeroDeath(): void {
     this.heroDead = true;
     this.heroHp = Big.ZERO;
+    this.dropShots(); // nothing in the air or on the ground warns of a blow that can no longer land
+    for (const e of this.enemies) this.clearFan(e);
     if (this.dungeon) this.endDungeon(false); // dying in a dungeon just ends the run
     else if (this.bossActive) bossFailed(store.state);
     else heroDied(store.state);
@@ -1502,11 +1758,12 @@ export class BattleScene extends Phaser.Scene {
     this.enemies = this.enemies.filter((e) => !e.dead || e.root.active);
     const alive = this.aliveEnemies().sort((a, b) => Math.abs(a.root.x - HERO_X) - Math.abs(b.root.x - HERO_X));
     const nextSlot = { [1]: 0, [-1]: 0 } as Record<1 | -1, number>;
+    const nextBack = { [1]: 0, [-1]: 0 } as Record<1 | -1, number>;
     for (const e of alive) {
-      const i = nextSlot[e.side]++; // slots count outward from the hero, per side
+      const i = (e.kind === 'ranged' ? nextBack : nextSlot)[e.side]++; // slots count outward from the hero, per side
       if (e.slot !== i) {
         e.slot = i;
-        e.laneY = GROUND_Y + SLOTS[Math.min(i, SLOTS.length - 1)].dy;
+        e.laneY = GROUND_Y + slotDyOf(e.kind, i);
       }
     }
 
@@ -1562,6 +1819,7 @@ export class BattleScene extends Phaser.Scene {
       }
     }
     if (!this.heroDead) this.enemyTurns(alive, dt);
+    this.updateShots(dtMs);
 
     // hero follows its depth lane (fast), plus any jump offset; draw order by foot y
     if (!this.heroDead) {
@@ -1654,6 +1912,8 @@ export class BattleScene extends Phaser.Scene {
     const s = store.state;
     if (kind === 'gold' ? !enterGold(s) : !canEnter(s, 'gem')) return false;
     this.bossActive = false; // an ongoing stage boss attempt is abandoned (quota is kept)
+    this.endingRun = false;
+    this.runGen++;
     this.clearEnemies();
     this.dungeon = { kind, level: s.gemDungeonLevel, timeLeft: DUNGEON.durationSec, kills: 0, bossSpawned: false };
     this.heroHp = store.stats().maxHp;
@@ -1673,6 +1933,8 @@ export class BattleScene extends Phaser.Scene {
     const run = this.dungeon;
     if (!run) return;
     this.dungeon = null;
+    this.endingRun = true; // blows already in the air must not land before the clean-up below
+    const gen = ++this.runGen;
     const s = store.state;
     const result: DungeonResult =
       run.kind === 'gold'
@@ -1683,8 +1945,9 @@ export class BattleScene extends Phaser.Scene {
     // let the last blow play out, then return to the stage
     this.spawnCd = 2;
     this.time.delayedCall(cleared ? 700 : 300, () => {
-      if (this.dungeon) return;
+      if (this.dungeon || gen !== this.runGen) return;
       this.clearEnemies();
+      this.endingRun = false;
       this.applyPalette();
       this.spawnCd = 0.6;
     });
