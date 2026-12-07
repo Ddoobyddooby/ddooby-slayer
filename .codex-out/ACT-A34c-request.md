@@ -1,6 +1,6 @@
 # ACT-A34c 요청 · 새 적 2종·보스 패턴 수치와 출현 규칙 (claude-1, 코어만)
 
-- 요청자: claude-main · 2026-12-07 · 기준: ACT-A5a 커밋 뒤 HEAD
+- 요청자: claude-main · 2026-12-07 · 기준 커밋 `faef6b9`(ACT-A5a)
 - 사용자 결정(2026-12-07, `docs/DESIGN.md` 결정 기록): 원거리 적(청록 삿갓 투척수, 직선 수리검, 후열 정지), 돌진 적(사각 방패, 부채꼴 예고 후 방패 밀기), 보스 패턴 3종(먹 원 내려찍기, 먹인장 졸개 소환, 체력 조건 광폭화). 시안 `.codex-out/ACT-DES-image.md`. 화면 구현은 claude-2가 ACT-A3/ACT-A4에서 이 API를 쓴다.
 - 먼저 읽을 것: `CLAUDE.md`, `src/core/balance.ts` `STAGE`, `src/core/formulas.ts` `stageInfo`(:167), `tests/balance.test.ts` 시뮬.
 

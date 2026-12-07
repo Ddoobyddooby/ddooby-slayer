@@ -73,6 +73,75 @@ export const STAGE = {
   bossGemReward: 5,
 } as const;
 
+// ---------- new enemies and boss patterns (ACT-A34c) ----------
+// All numbers are ours. Kill count and gold per kill stay equal for every kind, so only fight time changes;
+// the wave mix is built so the average mob HP multiplier stays ≈ 1 (pace unchanged, see balance.test.ts).
+
+export type EnemyKind = 'melee' | 'ranged' | 'charger';
+
+export interface EnemyKindDef {
+  /** × stageInfo().mobHp */
+  hpMul: number;
+  /** × stageInfo().mobAtk per hit */
+  atkMul: number;
+  /** × the melee attack interval (bigger = slower). Charger's includes its telegraph. */
+  intervalMul: number;
+  /** First stage the kind can appear in a wave. */
+  unlockStage: number;
+  /** Most of this kind in one wave. */
+  maxPerWave: number;
+  /** × goldPerMob. 1 for all: the same kill count pays the same, pace is kept. */
+  goldMul: number;
+  /** Charger only: ms of the fan-shaped warning before the shield rush. */
+  telegraphMs?: number;
+}
+
+export const ENEMY_KINDS: Record<EnemyKind, EnemyKindDef> = {
+  // baseline body
+  melee: { hpMul: 1, atkMul: 1, intervalMul: 1, unlockStage: 1, maxPerWave: STAGE.waveSize, goldMul: 1 },
+  // thin and weak, but it keeps throwing from the back row (several hits over a fight)
+  ranged: { hpMul: 0.6, atkMul: 0.7, intervalMul: 1.4, unlockStage: 6, maxPerWave: 2, goldMul: 1 },
+  // rare, tanky, one big hit after a readable warning; the 1.8× HP offsets the 0.6× ranged in the average
+  charger: { hpMul: 1.8, atkMul: 2.2, intervalMul: 2.4, unlockStage: 12, maxPerWave: 1, goldMul: 1, telegraphMs: 700 },
+};
+
+export const ENEMY_MIX = {
+  /** Chance a wave slot becomes ranged: starts at base at unlock, +perStage each stage, capped. Melee stays the majority. */
+  rangedBase: 0.1,
+  rangedPerStage: 0.01,
+  rangedCap: 0.3,
+  chargerBase: 0.04,
+  chargerPerStage: 0.004,
+  chargerCap: 0.1,
+} as const;
+
+export interface BossPatternDefs {
+  /** Floor slam: ink circle on the ground, then damage inside it. */
+  slam: { unlockStage: number; dmgMul: number; telegraphMs: number; /** scene px (not core units) */ radiusPx: number; cooldownSec: number };
+  /** Ink-seal minions. */
+  summon: {
+    unlockStage: number;
+    count: number;
+    cooldownSec: number;
+    /** Never spawn past this many enemies alive at once (wave + minions + boss). */
+    maxConcurrent: number;
+    minionHpMul: number; // × mobHp
+    minionAtkMul: number; // × mobAtk
+    /** Minions are not real kills: no gold, no kill counters, so summoning can't be farmed. */
+    countsAsKill: false;
+    goldMul: 0;
+  };
+  /** One-time rage when boss HP falls to the ratio. */
+  enrage: { unlockStage: number; hpRatio: number; atkMul: number; /** × attack interval, <1 = faster */ intervalMul: number };
+}
+
+export const BOSS_PATTERNS: BossPatternDefs = {
+  // The first bosses have no pattern; they appear one at a time.
+  slam: { unlockStage: 10, dmgMul: 1.5, telegraphMs: 900, radiusPx: 90, cooldownSec: 9 },
+  summon: { unlockStage: 20, count: 2, cooldownSec: 14, maxConcurrent: 8, minionHpMul: 0.5, minionAtkMul: 0.7, countsAsKill: false, goldMul: 0 },
+  enrage: { unlockStage: 30, hpRatio: 0.25, atkMul: 1.3, intervalMul: 0.85 },
+};
+
 export const IDLE = {
   minSecToShow: 60,
   maxSec: 12 * 3600,

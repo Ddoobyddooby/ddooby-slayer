@@ -1,5 +1,8 @@
 import { Big } from './bignum';
 import {
+  BOSS_PATTERNS,
+  ENEMY_KINDS,
+  ENEMY_MIX,
   GEAR,
   HERO,
   IDLE,
@@ -7,6 +10,8 @@ import {
   SKILLS,
   STAGE,
   STATS,
+  type EnemyKind,
+  type EnemyKindDef,
   type SkillDef,
   type SkillId,
   type StatDef,
@@ -197,6 +202,53 @@ export function stageInfo(stage: number): StageInfo {
     goldPerMob,
     goldPerBoss: goldPerMob.mul(STAGE.bossGoldMul),
   };
+}
+
+// ---------- enemy kinds and boss patterns (ACT-A34c) ----------
+
+/**
+ * Kinds for one wave of n enemies. Deterministic for a given rng. Before a kind's unlock stage it never appears;
+ * afterwards its share grows slowly, capped per wave (maxPerWave) and overall so melee is always the majority.
+ */
+export function waveKinds(stage: number, n: number, rng: Rng): EnemyKind[] {
+  const out: EnemyKind[] = [];
+  const count: Record<EnemyKind, number> = { melee: 0, ranged: 0, charger: 0 };
+  const nonMeleeMax = Math.floor((n - 1) / 2); // strictly fewer than half
+  const ramp = (def: EnemyKindDef, base: number, per: number, cap: number) =>
+    stage < def.unlockStage ? 0 : Math.min(cap, base + per * (stage - def.unlockStage));
+  const pCharger = ramp(ENEMY_KINDS.charger, ENEMY_MIX.chargerBase, ENEMY_MIX.chargerPerStage, ENEMY_MIX.chargerCap);
+  const pRanged = ramp(ENEMY_KINDS.ranged, ENEMY_MIX.rangedBase, ENEMY_MIX.rangedPerStage, ENEMY_MIX.rangedCap);
+  for (let i = 0; i < n; i++) {
+    const r = rng(); // always one draw per slot so the sequence length is fixed
+    let k: EnemyKind = 'melee';
+    if (r < pCharger) k = 'charger';
+    else if (r < pCharger + pRanged) k = 'ranged';
+    if (k !== 'melee' && (count[k] >= ENEMY_KINDS[k].maxPerWave || count.ranged + count.charger >= nonMeleeMax)) k = 'melee';
+    count[k]++;
+    out.push(k);
+  }
+  return out;
+}
+
+/** Boss patterns active at a stage (early bosses have none). */
+export function bossPatternsAt(stage: number): { slam: boolean; summon: boolean; enrage: boolean } {
+  return {
+    slam: stage >= BOSS_PATTERNS.slam.unlockStage,
+    summon: stage >= BOSS_PATTERNS.summon.unlockStage,
+    enrage: stage >= BOSS_PATTERNS.enrage.unlockStage,
+  };
+}
+
+/** True exactly when the boss should rage now: pattern unlocked, HP at/below the ratio, and not enraged yet. */
+export function shouldEnrage(stage: number, hpRatio: number, alreadyEnraged: boolean): boolean {
+  return !alreadyEnraged && bossPatternsAt(stage).enrage && hpRatio <= BOSS_PATTERNS.enrage.hpRatio;
+}
+
+/** How many minions may spawn now: the summon count, trimmed so the alive total stays ≤ maxConcurrent. */
+export function summonCount(stage: number, aliveEnemies: number): number {
+  if (!bossPatternsAt(stage).summon) return 0;
+  const S = BOSS_PATTERNS.summon;
+  return Math.max(0, Math.min(S.count, S.maxConcurrent - aliveEnemies));
 }
 
 // ---------- idle ----------

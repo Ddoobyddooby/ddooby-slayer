@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { Big } from '../src/core/bignum';
-import { GEAR, GEAR_BASE_NAMES, HERO, IDLE, STAGE, STATS, WEAPON_FAMILIES, gearName } from '../src/core/balance';
+import { BOSS_PATTERNS, ENEMY_KINDS, GEAR, GEAR_BASE_NAMES, HERO, IDLE, STAGE, STATS, WEAPON_FAMILIES, gearName } from '../src/core/balance';
 import {
   bossFailed,
   bossKilled,
@@ -22,6 +22,10 @@ import {
   upgradeStat,
 } from '../src/core/actions';
 import {
+  bossPatternsAt,
+  shouldEnrage,
+  summonCount,
+  waveKinds,
   affordableLevels,
   heroStats,
   idleReward,
@@ -499,6 +503,79 @@ describe('dodge (ACT-A5a)', () => {
     const capped = combatPower({ ...h0, dodge: HERO.dodgeCap });
     // sqrt(1 / 0.7) ≈ 1.195
     expect(capped.ratio(base)).toBeCloseTo(Math.sqrt(1 / (1 - HERO.dodgeCap)), 6);
+  });
+});
+
+describe('enemy kinds and boss patterns (ACT-A34c)', () => {
+  const kindsOf = (stage: number, seed: number, waves = 300) => {
+    const rng = mulberry32(seed);
+    return Array.from({ length: waves }, () => waveKinds(stage, STAGE.waveSize, rng));
+  };
+
+  it('is deterministic for the same rng and always returns n kinds', () => {
+    expect(waveKinds(30, 5, mulberry32(1))).toEqual(waveKinds(30, 5, mulberry32(1)));
+    expect(kindsOf(30, 2)).toEqual(kindsOf(30, 2));
+    for (const n of [0, 1, 2, 5, 9]) expect(waveKinds(50, n, mulberry32(3))).toHaveLength(n);
+  });
+
+  it('is all melee before the unlock stages and each kind appears from its stage', () => {
+    for (const w of kindsOf(5, 4)) expect(w.every((k) => k === 'melee')).toBe(true);
+    expect(kindsOf(ENEMY_KINDS.ranged.unlockStage - 1, 5).flat().includes('ranged')).toBe(false);
+    expect(kindsOf(ENEMY_KINDS.ranged.unlockStage, 5).flat().includes('ranged')).toBe(true);
+    expect(kindsOf(ENEMY_KINDS.charger.unlockStage - 1, 6).flat().includes('charger')).toBe(false);
+    expect(kindsOf(ENEMY_KINDS.charger.unlockStage, 6, 600).flat().includes('charger')).toBe(true);
+  });
+
+  it('keeps melee the majority and respects per-wave caps, with shares that grow slowly', () => {
+    for (const st of [6, 12, 30, 100, 1000]) {
+      const waves = kindsOf(st, st);
+      for (const w of waves) {
+        expect(w.filter((k) => k === 'melee').length).toBeGreaterThan(w.length / 2);
+        expect(w.filter((k) => k === 'ranged').length).toBeLessThanOrEqual(ENEMY_KINDS.ranged.maxPerWave);
+        expect(w.filter((k) => k === 'charger').length).toBeLessThanOrEqual(ENEMY_KINDS.charger.maxPerWave);
+      }
+    }
+    const share = (st: number) => kindsOf(st, 9, 800).flat().filter((k) => k !== 'melee').length / (800 * STAGE.waveSize);
+    expect(share(12)).toBeLessThan(share(60));
+    expect(share(1000)).toBeLessThan(0.5);
+  });
+
+  it('keeps gold per kill equal across kinds', () => {
+    for (const k of Object.values(ENEMY_KINDS)) expect(k.goldMul).toBe(1);
+    expect(BOSS_PATTERNS.summon.goldMul).toBe(0);
+    expect(BOSS_PATTERNS.summon.countsAsKill).toBe(false);
+  });
+
+  it('unlocks boss patterns step by step', () => {
+    expect(bossPatternsAt(9)).toEqual({ slam: false, summon: false, enrage: false });
+    expect(bossPatternsAt(10)).toEqual({ slam: true, summon: false, enrage: false });
+    expect(bossPatternsAt(20)).toEqual({ slam: true, summon: true, enrage: false });
+    expect(bossPatternsAt(30)).toEqual({ slam: true, summon: true, enrage: true });
+  });
+
+  it('enrages once, only below the HP ratio and only once unlocked', () => {
+    const r = BOSS_PATTERNS.enrage.hpRatio;
+    expect(shouldEnrage(29, 0.1, false)).toBe(false); // not unlocked
+    expect(shouldEnrage(30, r + 0.01, false)).toBe(false);
+    expect(shouldEnrage(30, r, false)).toBe(true);
+    expect(shouldEnrage(30, 0.01, false)).toBe(true);
+    expect(shouldEnrage(30, 0.01, true)).toBe(false); // already raged
+  });
+
+  it('summons never exceed the concurrent cap', () => {
+    const S = BOSS_PATTERNS.summon;
+    expect(summonCount(19, 0)).toBe(0);
+    expect(summonCount(20, 0)).toBe(S.count);
+    expect(summonCount(20, S.maxConcurrent - 1)).toBe(1);
+    expect(summonCount(20, S.maxConcurrent)).toBe(0);
+    expect(summonCount(20, S.maxConcurrent + 5)).toBe(0);
+  });
+
+  it('does not touch saves: nothing about kinds or patterns is stored', () => {
+    const s = newGame(0);
+    const json = serialize(s);
+    expect(json).not.toMatch(/ranged|charger|enrage|slam/);
+    expect(deserialize(json).statLevels).toEqual(s.statLevels);
   });
 });
 

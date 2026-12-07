@@ -47,7 +47,7 @@
 | ACT-A2 | 피해 시점을 동작 프레임 이벤트로(타이머 제거, 체감 타이밍 ±1프레임) (`.codex-out/ACT-A2-request.md`) | claude-2 | 진행 중 | - | 비교 표 |
 | ACT-A5a | 회피 스탯 코어·강화 행(해금 10, 0.15%p×200=상한 30%, 비용 150×1.1^lv, 저장값 정규화) (`.codex-out/ACT-A5a-request.md`) | claude-1 | 완료(재리뷰 1 통과, 전투 연동은 ACT-A3 이후) | - | 테스트·캡처 |
 | ACT-DES | 원거리·돌진 적, 보스 패턴 3종, 무기별 마무리 일격 시안 2안 (`.codex-out/ACT-DES-request.md`) | codex-design → 사용자 | 완료(추천 조합 선택 2026-12-07) | - | 사용자 선택 |
-| ACT-A3/A4/A6 | 시안 선택 뒤 구현(적 2종·보스 패턴·마무리 일격), A5 전투 연동 | claude-1(수치)·claude-2(씬) | 대기 | ACT-A2, ACT-DES | - |
+| ACT-A34c | 새 적 2종·보스 패턴 수치와 출현 규칙(코어) (`.codex-out/ACT-A34c-request.md`) | claude-1 | 완료(리뷰 낮음 3 남음: 근접 maxPerWave 계약, shouldEnrage가 HP 0에도 참 — 씬은 살아 있는 보스만 호출, 시뮬 ±10%는 고정 가정 한정 — ACT-A3/A4 통합 때 실측) | ACT-A5a | 테스트·시뮬 ±10% | | ACT-A3/A4/A6 | 시안 선택 뒤 구현(적 2종·보스 패턴·마무리 일격), A5 전투 연동 | claude-1(수치)·claude-2(씬) | 대기 | ACT-A2, ACT-DES | - |
 | DOC-01 | 협업 문서 정비: AGENTS, CLAUDE(작업 흐름 포함), SPEC, TASKS, DESIGN | claude-main + 사용자 | 진행 | — | 사용자 확인 |
 
 ## §2 백로그 (우선순위는 사용자 결정)
