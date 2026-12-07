@@ -187,6 +187,20 @@ function sanitizeGear(raw: unknown): Record<string, OwnedGear> {
   return out;
 }
 
+/** Stat levels from a save must be finite integers in 0..maxLevel; anything else (string, NaN, ±Infinity, negative, fractional) is repaired. */
+function sanitizeStatLevels(base: Record<StatId, number>, raw: unknown): Record<StatId, number> {
+  const out = { ...base };
+  if (raw === null || typeof raw !== 'object') return out;
+  const src = raw as Record<string, unknown>;
+  for (const st of STATS) {
+    const v = src[st.id];
+    if (typeof v !== 'number') continue; // missing or non-number ("oops", "10") → default 0
+    if (!Number.isFinite(v)) continue; // ±Infinity (e.g. JSON 1e309) is corrupt → default 0, never a free max
+    out[st.id] = Math.min(st.maxLevel, Math.max(0, Math.floor(v)));
+  }
+  return out;
+}
+
 export function deserialize(raw: string, now = Date.now()): GameState {
   const base = newGame(now);
   const d = JSON.parse(raw) as Partial<GameState> & { gold?: unknown };
@@ -204,7 +218,7 @@ export function deserialize(raw: string, now = Date.now()): GameState {
     ...d,
     version: 1,
     gold: Big.fromJSON(d.gold),
-    statLevels: { ...base.statLevels, ...(d.statLevels ?? {}) },
+    statLevels: sanitizeStatLevels(base.statLevels, d.statLevels),
     skillLevels: { ...base.skillLevels, ...(d.skillLevels ?? {}) },
     gear,
     equipped,

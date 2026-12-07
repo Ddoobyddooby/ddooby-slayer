@@ -60,6 +60,7 @@ export interface HeroStats {
   critRate: number; // 0..1
   critDmg: number; // multiplier
   multiShot: number; // chance 0..1 of a bonus hit
+  dodge: number; // chance 0..HERO.dodgeCap to avoid an enemy attack
 }
 
 export function gearEffect(key: GearKey, level: number, equipped: boolean): number {
@@ -94,14 +95,22 @@ export function heroStats(s: GameState, rageActive = false): HeroStats {
     critRate: Math.min(1, HERO.critRateBase + HERO.critRatePerLevel * L.critRate),
     critDmg: HERO.critDmgBase + HERO.critDmgPerLevel * L.critDmg,
     multiShot: Math.min(1, HERO.multiShotPerLevel * L.multiShot),
+    dodge: dodgeChance(HERO.dodgePerLevel * L.dodge),
   };
+}
+
+/** One rule for every dodge path: non-finite → 0, otherwise clamped to 0..HERO.dodgeCap. */
+export function dodgeChance(x: number): number {
+  return Number.isFinite(x) ? Math.min(HERO.dodgeCap, Math.max(0, x)) : 0;
 }
 
 /** Battle power shown in the UI: expected DPS-ish × sqrt(HP) on a log scale. */
 export function combatPower(h: HeroStats): Big {
   const critFactor = 1 + h.critRate * (h.critDmg - 1);
   const dps = h.atk.mul(h.aspd * critFactor * (1 + h.multiShot));
-  return dps.mul(Big.fromLog10(h.maxHp.log10() / 2));
+  // dodging avoids a share of hits, so effective HP is maxHp / (1 − dodge); the cap keeps the divisor ≥ 0.7
+  const effHpLog = h.maxHp.log10() - Math.log10(1 - dodgeChance(h.dodge));
+  return dps.mul(Big.fromLog10(effHpLog / 2));
 }
 
 // ---------- combat ----------
@@ -118,6 +127,11 @@ export function rollAttack(h: HeroStats, rng: Rng): AttackRoll {
   const damage = crit ? h.atk.mul(h.critDmg) : h.atk;
   const hits = rng() < h.multiShot ? 2 : 1;
   return { damage, crit, hits };
+}
+
+/** Does the hero avoid one incoming enemy attack? The caller applies it per hit (no damage, shows "회피"). */
+export function rollDodge(h: HeroStats, rng: Rng): boolean {
+  return rng() < dodgeChance(h.dodge);
 }
 
 // ---------- skills ----------

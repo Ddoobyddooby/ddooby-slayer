@@ -3,7 +3,7 @@
  * tests/balance.test.ts, not copied from reference games.
  */
 
-export type StatId = 'atk' | 'hp' | 'regen' | 'aspd' | 'critRate' | 'critDmg' | 'multiShot';
+export type StatId = 'atk' | 'hp' | 'regen' | 'aspd' | 'critRate' | 'critDmg' | 'multiShot' | 'dodge';
 
 export interface StatDef {
   id: StatId;
@@ -24,6 +24,11 @@ export const STATS: readonly StatDef[] = [
   { id: 'critRate', name: '치명타 확률', maxLevel: 500, unlockStage: 8, costBase: 60, costGrowth: 1.075 },
   { id: 'critDmg', name: '치명타 피해', maxLevel: Infinity, unlockStage: 12, costBase: 120, costGrowth: 1.075 },
   { id: 'multiShot', name: '연속 베기', maxLevel: 300, unlockStage: 16, costBase: 300, costGrowth: 1.085 },
+  // ACT-A5a: dodge is a defensive stat, so it opens right after crit rate (stage 8) and before crit damage (12),
+  // when mob hits start to matter. 200 levels × 0.15%p reaches the 30% cap exactly; cost curve sits between crit rate
+  // (60 × 1.075) and attack speed (40 × 1.12): level 200 costs ~2.8e10 gold, ~10x less than aspd's last level, which
+  // the greedy simulation in tests/balance.test.ts reaches around stage 85-90 (no free early cap, no dead end).
+  { id: 'dodge', name: '회피', maxLevel: 200, unlockStage: 10, costBase: 150, costGrowth: 1.1 },
 ];
 
 export const HERO = {
@@ -40,6 +45,8 @@ export const HERO = {
   critDmgBase: 1.5,
   critDmgPerLevel: 0.01, // +1%p
   multiShotPerLevel: 0.001, // chance of a second hit
+  dodgePerLevel: 0.0015, // +0.15%p chance to avoid an enemy attack
+  dodgeCap: 0.3, // hard ceiling, whatever the level (gear/skills added later can't push past it)
 } as const;
 
 /**

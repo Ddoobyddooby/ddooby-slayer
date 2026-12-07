@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { Big } from '../src/core/bignum';
-import { GEAR, GEAR_BASE_NAMES, IDLE, STAGE, WEAPON_FAMILIES, gearName } from '../src/core/balance';
+import { GEAR, GEAR_BASE_NAMES, HERO, IDLE, STAGE, STATS, WEAPON_FAMILIES, gearName } from '../src/core/balance';
 import {
   bossFailed,
   bossKilled,
@@ -26,7 +26,11 @@ import {
   heroStats,
   idleReward,
   passiveGoldPerSec,
+  combatPower,
+  heroStats as heroStatsOf,
   rollAttack,
+  rollDodge,
+  statDef,
   stageInfo,
   statCost,
   statCostN,
@@ -365,6 +369,136 @@ describe('weapon families (WPN-02)', () => {
     s.gear['weapon:sword:2:0'] = { level: 1, copies: 0 };
     equipBest(s);
     expect(s.equipped.weapon).toBe('weapon:sword:2:0');
+  });
+});
+
+describe('statLevels sanitizing on load (ACT-A5a fix1)', () => {
+  const load = (statLevels: unknown) => deserialize(JSON.stringify({ ...JSON.parse(serialize(newGame(0))), statLevels }));
+
+  it('repairs strings, NaN, Infinity (1e309), negatives and fractions for every stat', () => {
+    for (const st of STATS) {
+      expect(load({ [st.id]: 'oops' }).statLevels[st.id]).toBe(0);
+      expect(load({ [st.id]: '10' }).statLevels[st.id]).toBe(0);
+      expect(JSON.parse('{"x":1e309}').x).toBe(Infinity);
+      expect(deserialize('{"statLevels":{"' + st.id + '":1e309}}').statLevels[st.id]).toBe(0);
+      expect(load({ [st.id]: null }).statLevels[st.id]).toBe(0);
+      expect(load({ [st.id]: -5 }).statLevels[st.id]).toBe(0);
+      expect(load({ [st.id]: 7.9 }).statLevels[st.id]).toBe(7);
+      expect(load({ [st.id]: 1e9 }).statLevels[st.id]).toBe(Number.isFinite(st.maxLevel) ? st.maxLevel : 1e9);
+    }
+  });
+
+  it('a broken dodge level is harmless: finite stats, power and a working purchase', () => {
+    const s = load({ dodge: 'oops' });
+    expect(heroStats(s).dodge).toBe(0);
+    expect(Number.isFinite(combatPower(heroStats(s)).log10())).toBe(true);
+    s.gold = Big.of(1e12);
+    s.bestStage = 10;
+    expect(() => upgradeStat(s, 'dodge', 1)).not.toThrow();
+    expect(s.statLevels.dodge).toBe(1);
+    expect(load({ dodge: '10' }).statLevels.dodge).toBe(0);
+  });
+
+  it('keeps valid saves unchanged, including unbounded stats, and round-trips', () => {
+    const s = newGame(0);
+    Object.assign(s.statLevels, { atk: 12345, hp: 999, regen: 40, aspd: 200, critRate: 500, critDmg: 77, multiShot: 300, dodge: 118 });
+    const back = deserialize(serialize(s));
+    expect(back.statLevels).toEqual(s.statLevels);
+    expect(deserialize('{}').statLevels.dodge).toBe(0); // old save without the key
+  });
+});
+
+describe('dodge (ACT-A5a)', () => {
+  it('starts at 0 and grows 0.15%p per level', () => {
+    const s = newGame(0);
+    expect(heroStats(s).dodge).toBe(0);
+    s.statLevels.dodge = 100;
+    expect(heroStats(s).dodge).toBeCloseTo(0.15, 10);
+  });
+
+  it('never exceeds the 30% cap, even for absurd or broken levels', () => {
+    const s = newGame(0);
+    for (const lv of [200, 201, 5000, 1e9]) {
+      s.statLevels.dodge = lv;
+      expect(heroStats(s).dodge).toBe(HERO.dodgeCap);
+    }
+    s.statLevels.dodge = -50;
+    expect(heroStats(s).dodge).toBe(0);
+    for (const bad of [NaN, Infinity, -Infinity]) {
+      s.statLevels.dodge = bad; // one rule: non-finite → 0 (display and roll agree)
+      expect(heroStats(s).dodge).toBe(0);
+    }
+    expect(rollDodge({ ...heroStats(s), dodge: NaN }, () => 0)).toBe(false);
+    expect(rollDodge({ ...heroStats(s), dodge: Infinity }, () => 0.99)).toBe(false);
+    expect(rollDodge({ ...heroStats(s), dodge: 0.99 }, () => 0.31)).toBe(false); // clamped at roll time too
+  });
+
+  it('level 200 reaches exactly the cap and the stat stops there', () => {
+    const d = statDef('dodge');
+    expect(d.maxLevel * HERO.dodgePerLevel).toBeCloseTo(HERO.dodgeCap, 10);
+    const s = newGame(0);
+    s.bestStage = d.unlockStage;
+    s.gold = Big.of(1e300);
+    s.statLevels.dodge = 195;
+    expect(upgradeStat(s, 'dodge', 50)).toBe(5); // stops at maxLevel
+    expect(s.statLevels.dodge).toBe(d.maxLevel);
+    expect(upgradeStat(s, 'dodge', 1)).toBe(0);
+  });
+
+  it('old saves without statLevels.dodge load as level 0', () => {
+    const old = deserialize('{"statLevels":{"atk":5,"hp":3}}');
+    expect(old.statLevels.dodge).toBe(0);
+    expect(old.statLevels.atk).toBe(5);
+    expect(heroStats(old).dodge).toBe(0);
+    expect(deserialize(serialize(old)).statLevels.dodge).toBe(0);
+  });
+
+  it('rollDodge compares the roll with the chance (fixed rng)', () => {
+    const h = { ...heroStats(newGame(0)), dodge: 0.2 };
+    expect(rollDodge(h, () => 0.19)).toBe(true);
+    expect(rollDodge(h, () => 0.2)).toBe(false);
+    expect(rollDodge(h, () => 0.99)).toBe(false);
+    expect(rollDodge({ ...h, dodge: 0 }, () => 0)).toBe(false); // 0% never dodges
+    let hits = 0;
+    const rng = mulberry32(99);
+    for (let i = 0; i < 20000; i++) if (rollDodge(h, rng)) hits++;
+    expect(Math.abs(hits / 20000 - 0.2)).toBeLessThan(0.01);
+  });
+
+  it('unlocks at stage 10 and the cost curve matches the geometric rule', () => {
+    const d = statDef('dodge');
+    expect(d.unlockStage).toBe(10);
+    const s = newGame(0);
+    s.gold = Big.of(1e9);
+    s.bestStage = 9;
+    expect(upgradeStat(s, 'dodge', 1)).toBe(0);
+    s.bestStage = 10;
+    expect(statCost('dodge', 0).toNumber()).toBeCloseTo(150, 6);
+    expect(statCost('dodge', 1).toNumber()).toBeCloseTo(165, 6);
+    let sum = Big.ZERO;
+    for (let l = 5; l < 20; l++) sum = sum.add(statCost('dodge', l));
+    expect(statCostN('dodge', 5, 15).ratio(sum)).toBeCloseTo(1, 6);
+    expect(upgradeStat(s, 'dodge', 1)).toBe(1);
+    expect(STATS.some((x) => x.id === 'dodge')).toBe(true);
+  });
+
+  it('combat power rises with dodge as effective HP, and is unchanged at 0%', () => {
+    const s = newGame(0);
+    const h0 = heroStatsOf(s);
+    const base = combatPower(h0);
+    expect(combatPower({ ...h0, dodge: 0 }).ratio(base)).toBeCloseTo(1, 10);
+    // independent pre-dodge formula as the baseline, so a regression in combatPower is caught
+    const legacy = (h: typeof h0) =>
+      h.atk.mul(h.aspd * (1 + h.critRate * (h.critDmg - 1)) * (1 + h.multiShot)).mul(Big.fromLog10(h.maxHp.log10() / 2));
+    for (const lv of [0, 7, 120]) {
+      const g = newGame(0);
+      g.statLevels.atk = lv * 3; g.statLevels.hp = lv * 2; g.statLevels.critRate = lv; g.statLevels.aspd = lv;
+      const h = heroStatsOf(g);
+      expect(combatPower({ ...h, dodge: 0 }).ratio(legacy(h))).toBeCloseTo(1, 10);
+    }
+    const capped = combatPower({ ...h0, dodge: HERO.dodgeCap });
+    // sqrt(1 / 0.7) ≈ 1.195
+    expect(capped.ratio(base)).toBeCloseTo(Math.sqrt(1 / (1 - HERO.dodgeCap)), 6);
   });
 });
 

@@ -69,9 +69,16 @@ const STAT_ICONS: Record<StatId, string> = {
   critRate: 'i-target',
   critDmg: 'i-burst',
   multiShot: 'i-multi',
+  dodge: 'i-dodge',
 };
 /** 장 제목에 쓰는 챕터별 장소 이름 (1부터, 5 이후 반복). */
 const CHAPTER_NAMES = ['대나무 숲', '벚꽃 마을', '석양 성곽', '달밤 신사', '설산'];
+
+// ACT-A5a: the dodge icon (a figure slipping away from a slash) is added to the sprite at startup, so index.html stays untouched
+document.body.insertAdjacentHTML(
+  'beforeend',
+  '<svg width="0" height="0" style="position:absolute" aria-hidden="true"><symbol id="i-dodge" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M4 5.5l9 13" opacity=".45"/><path d="M13 3.5l-4 7 5 3-3 7"/><path d="M17.5 7.5h3.5M18.5 12h2.5" opacity=".7"/></g></symbol></svg>',
+);
 
 const sym = (id: string, cls = 'sv'): string => `<svg class="${cls}" viewBox="0 0 24 24"><use href="#${id}" /></svg>`;
 const coin = (): string => sym('i-coin-gold', 'ic coin');
@@ -255,6 +262,8 @@ function statValueText(id: StatId): string {
       return `${(h.critDmg * 100).toFixed(0)}%`;
     case 'multiShot':
       return `${(h.multiShot * 100).toFixed(1)}%`;
+    case 'dodge':
+      return `${(h.dodge * 100).toFixed(1)}%`;
   }
 }
 
