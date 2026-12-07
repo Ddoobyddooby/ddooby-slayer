@@ -99,9 +99,13 @@ const RANGED_SPIN = 1100; // deg/s
 /** Charger: how far from the hero it stops after the shield rush, and the rush time. */
 const CHARGE_STOP = 54;
 const CHARGE_RUSH_MS = 170;
-/** Boss patterns (stage bosses only): seconds after the boss has taken its place before the first slam / summon, so they never open the fight. */
-const SLAM_FIRST_DELAY = 5;
-const SUMMON_FIRST_DELAY = 8;
+/**
+ * Boss patterns (stage bosses only): seconds after the boss has first taken its place before the first slam / summon.
+ * Short so that even a quick boss fight shows each pattern once; a pattern that comes due while another is
+ * telegraphing waits for it (the slam goes first).
+ */
+const SLAM_FIRST_DELAY = 1.5;
+const SUMMON_FIRST_DELAY = 3;
 /** The slam circle is drawn as a ground ellipse this much flatter than wide (the same ellipse decides who is hit). */
 const SLAM_SQUASH = 0.38;
 /** Seal glows this long before the minion steps out; the enrage crouch lasts this long. */
