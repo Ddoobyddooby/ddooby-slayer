@@ -1,0 +1,52 @@
+const label = process.env.LABEL || 'run';
+const task = await taskSpace("ACT-A2 " );
+const page = task.page("p1");
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+await page.cdp("Emulation.setDeviceMetricsOverride", {width: 412, height: 860, deviceScaleFactor: 1, mobile: true});
+const setup = async () => {
+await page.goto("http://localhost:5199/");
+await page.waitForFunction(() => !!window.ddooby?.game.scene.scenes.find(s => s.skillCd)?.hero, undefined, {timeout: 15000});
+if (await page.evaluate(() => !!document.querySelector("#modal.open [data-action=claim]"))) await page.click("#modal [data-action=claim]");
+await page.evaluate(() => {
+  const {store, game} = window.ddooby;
+  store.save = () => {};
+  const scene = game.scene.scenes.find(s => s.skillCd);
+  const big = n => scene.heroHp.constructor.of(n);
+  game.loop.stop(); let vt = game.loop.time || performance.now(); const now = () => vt; window.__adv = ms => { const n = Math.round(ms / (1000/60)); for (let i = 0; i < n; i++) { vt += 1000/60; game.step(vt, 1000/60); } };
+  const orig = store.stats.bind(store);
+  const H = window.__H = {aspd: 1, t0: 0, ev: []};
+  store.stats = () => ({...orig(), aspd: H.aspd, maxHp: big(1e12), regen: big(0), hits: 1, crit: 0, critChance: 0});
+  scene.rng = () => .91;
+  const dmgOrig = scene.damageEnemy.bind(scene), txtOrig = scene.damageText.bind(scene);
+  scene.damageEnemy = (e, d, kind, ...r) => { H.ev.push({k: kind, t: Math.round(now() - H.t0)}); return dmgOrig(e, d, kind, ...r); };
+  scene.damageText = (x, y, text, kind, c) => { if (kind === 'hurt' || text === '빗나감') H.ev.push({k: kind === 'hurt' ? 'hurt' : 'miss', t: Math.round(now() - H.t0)}); return txtOrig(x, y, text, kind, c); };
+  const acq = scene.fx.acquire.bind(scene.fx);
+  scene.fx.acquire = (x, y, key, ...r) => { if (key === 'shuriken') H.ev.push({k: 'throw', t: Math.round(now() - H.t0)}); return acq(x, y, key, ...r); };
+  const dsOrig = scene.dashStrike.bind(scene);
+  scene.dashStrike = (...a) => { H.ev.push({k: 'dash', t: Math.round(now() - H.t0)}); return dsOrig(...a); };
+  H.prepare = () => {
+    scene.clearEnemies(); scene.resetHeroBody(); scene.hero.root.x = 360; scene.hero.root.setAlpha(1);
+    scene.heroHp = big(1e12); scene.heroDead = false; scene.attackCd = scene.skillGap = scene.spawnCd = Infinity;
+    scene.enemyTurns = () => {}; scene.seqHold = null; H.ev = [];
+  };
+  H.spawn = (side, slot, boss = false) => { scene.spawnEnemy(boss, slot, side); const e = scene.enemies.at(-1); e.root.x = scene.stopX(e); e.root.y = e.laneY; e.hp = e.maxHp = big(1e15); e.atk = big(10); return e; };
+  H.now = now; H.scene = scene; H.store = store;
+});
+  await page.evaluate(() => { const H = window.__H; H.go = (fn) => { H.scene.events.once('update', fn); window.__adv(1000/60); }; });
+};
+const run = async (code) => page.evaluate(`(async()=>{const H=window.__H, scene=H.scene, store=H.store, wait=async ms=>window.__adv(ms); const fmt=()=>H.ev.map(x=>x.k+'@'+x.t).join(' '); ${code}})()`);
+const out = {};
+const S = async (code) => { await setup(); return run(code); };
+for (const a of [1,2,3]) out['hero-aspd'+a] = await S(`H.aspd=${a}; H.prepare(); const e=H.spawn(1,0); H.spawn(-1,0); H.go(()=>{H.t0=H.now(); scene.heroAttack(e);}); await wait(1100); return fmt();`);
+for (const [name, boss] of [['enemy', false], ['boss', true]]) for (let i=0;i<3;i++) out[name+i] = await S(`H.aspd=1; H.prepare(); const e=H.spawn(1,0,${boss}); H.go(()=>{H.t0=H.now(); scene.enemyAttack(e);}); await wait(450); return fmt();`);
+for (const skill of ['slash','whirl','thunder']) for (let i=0;i<2;i++) out[skill+i] = await S(`H.aspd=1; H.prepare(); store.state.skillLevels['${skill}']=1; scene.skillCd['${skill}']=0; scene.castingUntil=0; H.spawn(1,0); H.spawn(-1,0); H.spawn(1,1); scene.hero.setFacing(1); let ok; H.go(()=>{H.t0=H.now(); ok=scene.castSkill('${skill}');}); await wait(1500); return ok+' '+fmt();`);
+
+out['enemy+hitstop150@5f'] = await S(`H.prepare(); const e=H.spawn(1,0); H.go(()=>{H.t0=H.now(); scene.enemyAttack(e);}); await wait(80); scene.hitstop(150,true); await wait(500); return fmt();`);
+out['boss+hitstop70@8f'] = await S(`H.prepare(); const e=H.spawn(1,0,true); H.go(()=>{H.t0=H.now(); scene.enemyAttack(e);}); await wait(130); scene.hitstop(70,true); await wait(500); return fmt();`);
+out['enemy+victim-freeze90@3f'] = await S(`H.prepare(); const e=H.spawn(1,0); H.go(()=>{H.t0=H.now(); scene.enemyAttack(e);}); await wait(50); e.stick.freeze(90); await wait(500); return fmt();`);
+out['enemy+flinch(hit by hero)@3f'] = await S(`H.prepare(); const e=H.spawn(1,0); H.go(()=>{H.t0=H.now(); scene.enemyAttack(e);}); await wait(50); scene.damageEnemy(e, scene.heroHp.constructor.of(1), 'normal'); await wait(500); return fmt();`);
+out['enemy+hero-dies-before-land'] = await S(`H.prepare(); const e=H.spawn(1,0); H.go(()=>{H.t0=H.now(); scene.enemyAttack(e);}); await wait(80); scene.onHeroDeath(); await wait(500); return fmt()+' dead='+scene.heroDead;`);
+out['hero-strike+clearEnemies@60ms'] = await S(`H.aspd=1; H.prepare(); const e=H.spawn(1,0); H.go(()=>{H.t0=H.now(); scene.heroAttack(e);}); await wait(60); scene.clearEnemies(); await wait(800); return fmt()+' hold='+!!scene.seqHold;`);
+out['hero-combo+skill-interrupt@100ms'] = await S(`H.aspd=1; H.prepare(); store.state.skillLevels.slash=1; scene.skillCd.slash=0; const e=H.spawn(1,0); H.spawn(-1,0); H.go(()=>{H.t0=H.now(); scene.heroAttack(e);}); await wait(100); scene.castSkill('slash'); await wait(900); return fmt();`);
+const res = out;
+console.log(JSON.stringify(res, null, 1));

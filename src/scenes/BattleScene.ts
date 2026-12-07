@@ -1066,10 +1066,13 @@ export class BattleScene extends Phaser.Scene {
     const windMs = move ? 120 * k : 0;
     const swings = FAMILY_SWINGS[look.family];
     const poses = move ? HEAVY_MOVES[move] : swings[this.swingIdx++ % swings.length];
+    // the blow lands on the strike pose's timeline mark (not a separate timer): impactAt after the sequence starts
+    const impactAt = Math.max(dashMs, windMs) + (move ? 55 : 40) * k;
+    const p0 = Math.max(35, dashMs, windMs) + 5 * k;
     this.hero.play(
       [
-        [poses[0], Math.max(35, dashMs, windMs) + 5 * k],
-        [poses[1], (move ? 60 : 45) * k],
+        [poses[0], p0],
+        [poses[1], (move ? 60 : 45) * k, { at: impactAt - p0, cb: () => impact() }],
         [poses[2], (move ? 170 : 90) * k],
       ],
       { trail: move !== 'kick', onEnd: last ? () => this.releaseHold(hold, 'pose') : undefined }, // released only when the last pose ended/was replaced AND its hit landed
@@ -1102,8 +1105,7 @@ export class BattleScene extends Phaser.Scene {
       }
     }
 
-    const impactAt = Math.max(dashMs, windMs) + (move ? 55 : 40) * k;
-    this.time.delayedCall(impactAt, () => {
+    const impact = (): void => {
       const v = t.dead ? this.frontEnemy() : t;
       if (!v || this.heroDead) {
         if (last) {
@@ -1142,7 +1144,7 @@ export class BattleScene extends Phaser.Scene {
       }
       if (crit) this.cameras.main.shake(100, 0.007);
       if (last) this.releaseHold(hold, 'hit'); // hit landed (the freeze above defers the redraw)
-    });
+    };
     if (last) this.time.delayedCall(impactAt + (move ? 260 : 200) * k, () => this.returnHome(seq));
   }
 
@@ -1187,14 +1189,15 @@ export class BattleScene extends Phaser.Scene {
   }
 
   private enemyAttack(e: Enemy): void {
+    // the swing lands when the smash pose is reached (110+70 = 180ms, boss 160+70 = 230ms), on the enemy's own timeline
     e.stick.play([
       [POSES.raise, e.boss ? 160 : 110],
-      [POSES.smash, 70],
+      [POSES.smash, 70, { cb: () => land() }],
       [POSES.idle, 220],
     ]);
     const windup = e.boss ? 230 : 180;
     this.tweens.add({ targets: e.root, x: e.root.x - e.side * (e.boss ? 40 : 26), duration: 90, delay: windup - 90, yoyo: true, ease: 'Quad.In' });
-    this.time.delayedCall(windup, () => {
+    const land = (): void => {
       if (e.dead || this.heroDead) return;
       // the swing lands where the hero was standing: if the hero dashed off to the far side, it whiffs (the turn is still spent)
       const slotDx = Math.abs(this.stopX(e) - HERO_X);
@@ -1213,7 +1216,7 @@ export class BattleScene extends Phaser.Scene {
       this.damageText(this.hero.root.x, this.heroFootY - 200 * HK, e.atk.format(), 'hurt');
       if (e.boss) this.cameras.main.shake(140, 0.007);
       if (this.heroHp.cmp(Big.ZERO) <= 0) this.onHeroDeath();
-    });
+    };
   }
 
   private onHeroDeath(): void {
@@ -1278,16 +1281,18 @@ export class BattleScene extends Phaser.Scene {
       const f0 = aim(this.hero.root.x, this.hero.facing);
       this.hero.setFacing(f0);
       const per = dmg.mul(1 / 3);
+      // the three throws are marks on the throw pose timeline: 60 / 130 / 200ms after the cast
+      const throws: (() => void)[] = [];
       this.hero.play(
         [
-          [HERO_SWINGS[1][0], 60],
-          [HERO_SWINGS[1][1], 50],
-          [HERO_SWINGS[1][2], 200],
+          [HERO_SWINGS[1][0], 60, { cb: () => throws[0]() }],
+          [HERO_SWINGS[1][1], 50, { at: 70, cb: () => throws[1]() }],
+          [HERO_SWINGS[1][2], 200, { at: 90, cb: () => throws[2]() }],
         ],
         { trail: true },
       );
       [96, 70, 118].map((h) => this.heroFootY - h * HK).forEach((y, i) => {
-        this.time.delayedCall(60 + i * 70, () => {
+        throws[i] = () => {
           // re-aim per shot from the hero's current x toward the locked target
           const f = aim(this.hero.root.x, f0);
           const star = this.fx.acquire(this.hero.root.x + 40 * f, y, 'shuriken').setDepth(16).setScale(0.9);
@@ -1317,7 +1322,7 @@ export class BattleScene extends Phaser.Scene {
               this.fx.release(star);
             },
           });
-        });
+        };
       });
     } else if (id === 'whirl') {
       // 그림자 난무: vanish into smoke, blink from enemy to enemy cutting everyone, reappear
@@ -1328,44 +1333,45 @@ export class BattleScene extends Phaser.Scene {
       this.castingUntil = this.game.loop.time + d.hits * step + 220;
       this.smokePuff(this.hero.root.x, this.heroFootY - 60 * HK, 5);
       this.hero.root.setAlpha(0.55);
-      for (let i = 0; i < d.hits; i++) {
-        this.time.delayedCall(80 + i * step, () => {
-          if (this.heroDead) return;
-          const pool = this.aliveEnemies().filter((e) => Math.abs(e.root.x - HERO_X) < 320);
-          const tgt = pool[Math.floor(this.rng() * pool.length)];
-          if (tgt) {
-            const side: 1 | -1 = this.rng() < 0.5 ? 1 : -1;
-            this.hero.ghost(this, HERO_GHOST, 0.45, 220);
-            this.resetHeroBody();
-            this.heroLane = tgt.laneY - GROUND_Y;
-            this.heroFootY = tgt.laneY;
-            this.hero.root.setX(tgt.root.x - side * STRIKE_DIST).setY(tgt.laneY).setAlpha(0.55).setScale(this.heroScale());
-            this.hero.setFacing(side);
-            const sw = HERO_SWINGS[i % HERO_SWINGS.length];
-            this.hero.play(
-              [
-                [sw[0], 25],
-                [sw[1], 35],
-                [sw[2], 60],
-              ],
-              { trail: true },
-            );
-          }
-          for (const e of pool) {
-            const c = this.chest(e);
-            this.cutLine(c.x, c.y, false, col.hex);
-            this.inkStamp(c.x, c.y, 'sweep', 0x4a3a78, { s: 0.55, sy: 0.4, to: 0.8, a: 0.8, ang: this.fxRand() * 60 - 30, dur: 220, depth: 22 });
-            this.damageEnemy(e, dmg, 'skill', col);
-          }
-          this.punch(0.015);
-          this.cameras.main.shake(60, 0.004);
-        });
-      }
-      this.time.delayedCall(80 + d.hits * step, () => {
+      // each blink is a mark on the hero's own timeline, all queued now at 80ms + i*step (absolute, so no drift)
+      const finish = (): void => {
         this.hero.root.setAlpha(1);
         this.smokePuff(this.hero.root.x, this.heroFootY - 60 * HK, 4);
         this.returnHome(seq);
-      });
+      };
+      const blink = (i: number): void => {
+        if (this.heroDead) return;
+        const pool = this.aliveEnemies().filter((e) => Math.abs(e.root.x - HERO_X) < 320);
+        const tgt = pool[Math.floor(this.rng() * pool.length)];
+        if (tgt) {
+          const side: 1 | -1 = this.rng() < 0.5 ? 1 : -1;
+          this.hero.ghost(this, HERO_GHOST, 0.45, 220);
+          this.resetHeroBody();
+          this.heroLane = tgt.laneY - GROUND_Y;
+          this.heroFootY = tgt.laneY;
+          this.hero.root.setX(tgt.root.x - side * STRIKE_DIST).setY(tgt.laneY).setAlpha(0.55).setScale(this.heroScale());
+          this.hero.setFacing(side);
+          const sw = HERO_SWINGS[i % HERO_SWINGS.length];
+          this.hero.play(
+            [
+              [sw[0], 25],
+              [sw[1], 35],
+              [sw[2], 60],
+            ],
+            { trail: true },
+          );
+        }
+        for (const e of pool) {
+          const c = this.chest(e);
+          this.cutLine(c.x, c.y, false, col.hex);
+          this.inkStamp(c.x, c.y, 'sweep', 0x4a3a78, { s: 0.55, sy: 0.4, to: 0.8, a: 0.8, ang: this.fxRand() * 60 - 30, dur: 220, depth: 22 });
+          this.damageEnemy(e, dmg, 'skill', col);
+        }
+        this.punch(0.015);
+        this.cameras.main.shake(60, 0.004);
+      };
+      for (let i = 0; i < d.hits; i++) this.hero.after(80 + i * step, () => blink(i));
+      this.hero.after(80 + d.hits * step, finish);
     } else if (id === 'thunder') {
       // 일섬: the world dims, a held breath, one dash across the screen… then everything is cut at once
       const col = SKILL_COL.thunder;
@@ -1375,16 +1381,19 @@ export class BattleScene extends Phaser.Scene {
       this.castingUntil = this.game.loop.time + 1000;
       this.resetHeroBody();
       this.tweens.add({ targets: this.dark, alpha: 0.5, duration: 140 });
-      this.hero.play([[HEAVY_MOVES.thrust[0], 220]]);
+      // one sequence from the cast: the coil (220ms + a 40ms hold = 260), the dash (60ms, its mark starts the flash and run),
+      // and the follow-through whose 290ms mark (260 + 60 + 290 = 610ms after the cast) splits the field
+      this.hero.play([
+        [HEAVY_MOVES.thrust[0], 220],
+        [HEAVY_MOVES.thrust[0], 40, { cb: () => dash() }],
+        [HEAVY_MOVES.thrust[1], 60],
+        [HEAVY_MOVES.thrust[2], 400, { at: 290, cb: () => split() }],
+      ]);
       this.time.delayedCall(170, () => this.glint());
-      this.time.delayedCall(260, () => {
+      const dash = (): void => {
         if (this.heroDead) return;
         const fromX = hero.x;
         const toX = f > 0 ? VIEW_W - 70 : 70;
-        this.hero.play([
-          [HEAVY_MOVES.thrust[1], 60],
-          [HEAVY_MOVES.thrust[2], 400],
-        ]);
         let lastGhost = 0;
         this.tweens.add({
           targets: hero,
@@ -1410,9 +1419,9 @@ export class BattleScene extends Phaser.Scene {
         flash(INK, 3.2, 23); // ink edge
         flash(0xd9a441, 1.7, 24); // gold body
         flash(0xffffff, 0.45, 25); // bright core
-      });
+      };
       // …silence… then every enemy splits at once
-      this.time.delayedCall(260 + 90 + 260, () => {
+      const split = (): void => {
         this.cameras.main.flash(160, 255, 255, 255);
         for (const e of this.aliveEnemies()) {
           if (e.root.x < 20 || e.root.x > VIEW_W - 20) continue;
@@ -1424,7 +1433,7 @@ export class BattleScene extends Phaser.Scene {
         this.punch(0.05);
         this.cameras.main.shake(280, 0.013);
         this.tweens.add({ targets: this.dark, alpha: 0, duration: 260 });
-      });
+      };
       this.time.delayedCall(1000, () => this.returnHome(seq));
     }
     return true;

@@ -215,6 +215,82 @@ interface Joints {
   wAngB: number;
 }
 
+/** A timeline event attached to a keyframe of `Stickman.play`. */
+export interface HitMark {
+  cb: () => void;
+  /** ms after the frame starts (default: the frame's duration). */
+  at?: number;
+}
+
+interface Mark {
+  delay: number;
+  elapsed: number;
+  cb: () => void;
+  owner: { destroyed: boolean };
+}
+
+/**
+ * One queue per scene, one `preupdate` listener. Marks count like scene timers (`elapsed` grows by the raw step delta
+ * times the Clock's timeScale, no 100ms cap, starting the step AFTER scheduling, so float sums equal the Clock's) and
+ * those due in the same step run in the order they were scheduled, as the Clock runs its timers. Firing in `preupdate`
+ * puts them ahead of the tween manager, so a tween or projectile a mark starts moves on the same step.
+ */
+class MarkQueue {
+  private marks: Mark[] = [];
+  private due: Mark[] = [];
+
+  constructor(private readonly scene: Phaser.Scene) {
+    scene.events.on('preupdate', this.tick, this);
+    scene.events.once('shutdown', this.release, this);
+    scene.events.once('destroy', this.release, this);
+  }
+
+  add(delay: number, cb: () => void, owner: { destroyed: boolean }): void {
+    this.marks.push({ delay, elapsed: 0, cb, owner });
+  }
+
+  drop(owner: { destroyed: boolean }): void {
+    let n = 0;
+    for (const m of this.marks) if (m.owner !== owner) this.marks[n++] = m;
+    this.marks.length = n;
+  }
+
+  private tick(_time: number, delta: number): void {
+    const marks = this.marks;
+    if (marks.length === 0) return;
+    const d = delta * this.scene.time.timeScale;
+    let n = 0;
+    for (const m of marks) {
+      m.elapsed += d;
+      if (m.elapsed >= m.delay) this.due.push(m);
+      else marks[n++] = m;
+    }
+    marks.length = n;
+    // callbacks may schedule or destroy: they only touch `marks`, never `due`
+    for (let i = 0; i < this.due.length; i++) {
+      const m = this.due[i];
+      if (!m.owner.destroyed) m.cb();
+    }
+    this.due.length = 0;
+  }
+
+  private release(): void {
+    this.scene.events.off('preupdate', this.tick, this);
+    this.scene.events.off('shutdown', this.release, this);
+    this.scene.events.off('destroy', this.release, this);
+    this.marks.length = 0;
+    this.due.length = 0;
+    queues.delete(this.scene);
+  }
+}
+
+const queues = new WeakMap<Phaser.Scene, MarkQueue>();
+const queueOf = (scene: Phaser.Scene): MarkQueue => {
+  let q = queues.get(scene);
+  if (!q) queues.set(scene, (q = new MarkQueue(scene)));
+  return q;
+};
+
 export class Stickman {
   readonly root: Phaser.GameObjects.Container;
   readonly shadow: Phaser.GameObjects.Image;
@@ -253,7 +329,13 @@ export class Stickman {
 
   constructor(scene: Phaser.Scene, x: number, y: number, style: StickStyle) {
     this.style = { thickness: 5, glow: 0x9ad1ff, cape: -1, ...style };
+    this.scene = scene;
     this.root = scene.add.container(x, y);
+    // also covers a scene shutdown, which destroys the container without calling `destroy()`
+    this.root.once('destroy', () => {
+      this.destroyed = true;
+      queues.get(scene)?.drop(this);
+    });
     this.shadow = scene.add.image(0, 2, 'shadow').setScale(0.75, 0.9);
     this.g = scene.add.graphics();
     this.root.add([this.shadow, this.g]);
@@ -287,9 +369,34 @@ export class Stickman {
   /** Fires once when the sequence passed to `play` has fully played, or as soon as another `play` replaces it. */
   private onEnd: (() => void) | null = null;
 
-  play(frames: [Pose, number][], opts: { trail?: boolean; onEnd?: () => void } = {}): void {
+  /** Set by `destroy` (or the container being destroyed): marks of a dead figure never fire. */
+  destroyed = false;
+  private scene: Phaser.Scene;
+
+  /**
+   * Run `cb` `ms` from now on the scene's clock, the same moment `scene.time.delayedCall(ms, cb)` would fire:
+   * it slows with the scene hitstop's time scale, runs through a figure's local `freeze` and is not capped by
+   * the game's 100ms step limit. Events belong to the action, not the pose: a later `play` (a flinch, the next
+   * strike) does NOT cancel them, so a scheduled hit is neither lost nor doubled. Callbacks must re-check
+   * their own validity (target dead, hero dead). `destroy` drops them.
+   */
+  after(ms: number, cb: () => void): void {
+    queueOf(this.scene).add(ms, cb, this);
+  }
+
+  /**
+   * Play keyframes `[pose, ms, mark?]`. A frame's `mark` fires `at` ms after that frame starts (default: the
+   * moment its pose is reached, i.e. its full duration; may be negative or exceed the frame to land anywhere on the sequence).
+   */
+  play(frames: [Pose, number, HitMark?][], opts: { trail?: boolean; onEnd?: () => void } = {}): void {
     const prev = this.onEnd;
     this.onEnd = opts.onEnd ?? null;
+    let start = 0;
+    for (const [, ms, mark] of frames) {
+      const dur = Math.max(1, ms);
+      if (mark) this.after(start + (mark.at ?? dur), mark.cb);
+      start += dur;
+    }
     this.seq = frames.map(([p, dur]) => ({ pose: p, dur: Math.max(1, dur) }));
     this.segFrom = this.cur;
     this.segT = 0;
@@ -1027,6 +1134,8 @@ export class Stickman {
   }
 
   destroy(): void {
+    this.destroyed = true;
+    queues.get(this.scene)?.drop(this);
     this.root.destroy();
   }
 }
