@@ -49,19 +49,30 @@ const SLOTS: { dx: number; dy: number }[] = [
 ];
 /** Does the segment (ax,ay)-(bx,by) touch the box? (Liang-Barsky clip.) */
 const segHitsBox = (ax: number, ay: number, bx: number, by: number, x0: number, y0: number, x1: number, y1: number): boolean => {
-  let t0 = 0;
-  let t1 = 1;
   const dx = bx - ax;
   const dy = by - ay;
-  for (const [p, q] of [[-dx, ax - x0], [dx, x1 - ax], [-dy, ay - y0], [dy, y1 - ay]]) {
-    if (p === 0) {
-      if (q < 0) return false;
-    } else {
-      const r = q / p;
-      if (p < 0) t0 = Math.max(t0, r);
-      else t1 = Math.min(t1, r);
-      if (t0 > t1) return false;
-    }
+  let t0 = 0;
+  let t1 = 1;
+  // one slab per axis, scalars only (no per-call arrays)
+  if (dx === 0) {
+    if (ax < x0 || ax > x1) return false;
+  } else {
+    let r0 = (x0 - ax) / dx;
+    let r1 = (x1 - ax) / dx;
+    if (r0 > r1) [r0, r1] = [r1, r0];
+    t0 = Math.max(t0, r0);
+    t1 = Math.min(t1, r1);
+    if (t0 > t1) return false;
+  }
+  if (dy === 0) {
+    if (ay < y0 || ay > y1) return false;
+  } else {
+    let r0 = (y0 - ay) / dy;
+    let r1 = (y1 - ay) / dy;
+    if (r0 > r1) [r0, r1] = [r1, r0];
+    t0 = Math.max(t0, r0);
+    t1 = Math.min(t1, r1);
+    if (t0 > t1) return false;
   }
   return true;
 };
@@ -220,8 +231,6 @@ interface Shot {
   /** Seconds in flight and seconds until it reaches the aim point. */
   t: number;
   T: number;
-  /** Set once it has passed the aim point: it flies on and fades. */
-  past: boolean;
 }
 
 interface DmgText {
@@ -1355,14 +1364,9 @@ export class BattleScene extends Phaser.Scene {
     const y0 = e.root.y - 92 * e.scale;
     const tx = this.hero.root.x;
     const ty = this.heroFootY - 90 * HK;
-    const len = Math.hypot(tx - x0, ty - y0);
-    // the star hits when it ENTERS the hero's hit box (RANGED_HIT_HALF either side of the aim point), so it is paced to
-    // enter at len/RANGED_SPEED, the same moment as a star that had to reach the aim point itself
-    const lead = len > 0 ? RANGED_HIT_HALF / Math.max(0.2, Math.abs(tx - x0) / len) : 0;
-    const speed = len > lead + 1 ? (RANGED_SPEED * (len - lead)) / len : RANGED_SPEED;
-    const T = len / speed;
+    const T = Math.hypot(tx - x0, ty - y0) / RANGED_SPEED; // constant speed; the hit comes when it first touches the hit box
     const img = this.fx.acquire(x0, y0, 'shuriken').setDepth(16).setScale(0.8).setTint(0x2a8f86);
-    this.shots.push({ img, e, x0, y0, tx, ty, px: x0, py: y0, t: 0, T, past: false });
+    this.shots.push({ img, e, x0, y0, tx, ty, px: x0, py: y0, t: 0, T });
   }
 
   private releaseShot(sh: Shot): void {
@@ -1388,31 +1392,25 @@ export class BattleScene extends Phaser.Scene {
       sh.px = sh.img.x;
       sh.py = sh.img.y;
       sh.t += dt;
-      const k = sh.past ? sh.t / sh.T : Math.min(1, sh.t / sh.T);
+      const k = Math.min(1, sh.t / sh.T);
       sh.img.setPosition(sh.x0 + (sh.tx - sh.x0) * k, sh.y0 + (sh.ty - sh.y0) * k).setAngle(sh.t * RANGED_SPIN);
-      if (!sh.past) {
-        if (!this.canHurt(sh.e)) {
-          this.releaseShot(sh);
-          continue;
-        }
-        // one hit box (hero x +- RANGED_HIT_HALF, upper body) for the whole flight and for the aim point: did this
-        // step's segment touch the box where the hero stands NOW? (a segment test, so a long step cannot skip over)
-        const hx = this.hero.root.x;
-        const arrived = sh.t >= sh.T;
-        if (segHitsBox(sh.px, sh.py, sh.img.x, sh.img.y, hx - RANGED_HIT_HALF, this.heroFootY - 150 * HK, hx + RANGED_HIT_HALF, this.heroFootY - 20 * HK)) {
-          this.releaseShot(sh);
-          this.strikeHero(sh.e);
-          continue;
-        }
-        if (arrived) {
-          // it reached the aim point without ever crossing the hero
-          sh.past = true;
-          this.showMiss();
-        }
+      if (!this.canHurt(sh.e)) {
+        this.releaseShot(sh);
+        continue;
       }
-      if (sh.past) {
-        sh.img.setAlpha(Math.max(0, 1 - (sh.t - sh.T) * 4));
-        if (sh.t - sh.T > 0.25) this.releaseShot(sh);
+      // one hit box (hero x +- RANGED_HIT_HALF, upper body) for the whole flight and for the aim point: did this
+      // step's segment touch the box where the hero stands NOW? (a segment test, so a long step cannot skip over)
+      const hx = this.hero.root.x;
+      const arrived = sh.t >= sh.T;
+      if (segHitsBox(sh.px, sh.py, sh.img.x, sh.img.y, hx - RANGED_HIT_HALF, this.heroFootY - 150 * HK, hx + RANGED_HIT_HALF, this.heroFootY - 20 * HK)) {
+        this.releaseShot(sh);
+        this.strikeHero(sh.e);
+        continue;
+      }
+      if (arrived) {
+        // it reached the aim point without ever touching the hero: gone at once
+        this.releaseShot(sh);
+        this.showMiss();
       }
     }
   }

@@ -48,8 +48,8 @@
 | ACT-A5a | 회피 스탯 코어·강화 행(해금 10, 0.15%p×200=상한 30%, 비용 150×1.1^lv, 저장값 정규화) (`.codex-out/ACT-A5a-request.md`) | claude-1 | 완료(재리뷰 1 통과, 전투 연동은 ACT-A3 이후) | - | 테스트·캡처 |
 | ACT-DES | 원거리·돌진 적, 보스 패턴 3종, 무기별 마무리 일격 시안 2안 (`.codex-out/ACT-DES-request.md`) | codex-design → 사용자 | 완료(추천 조합 선택 2026-12-07) | - | 사용자 선택 |
 | ACT-A34c | 새 적 2종·보스 패턴 수치와 출현 규칙(코어) (`.codex-out/ACT-A34c-request.md`) | claude-1 | 완료(리뷰 낮음 3 남음: 근접 maxPerWave 계약, shouldEnrage가 HP 0에도 참 — 씬은 살아 있는 보스만 호출, 시뮬 ±10%는 고정 가정 한정 — ACT-A3/A4 통합 때 실측) | ACT-A5a | 테스트·시뮬 ±10% |
-| ACT-A3 | 원거리·돌진 적 씬 구현, 회피 전투 연동, A2 던전 종료 지적 해결 (`.codex-out/ACT-A3-request.md`) | claude-2 | 완료(재리뷰 2: 중간 1 근거리 수리검 속도 보정 경계, 낮음 2 빗나감 후 풀 반환 300ms 지연·교차 검사 배열 할당 → ACT-A3d) | ACT-A2, ACT-DES | 캡처·브라우저 재현 |
-| ACT-A3d | ACT-A3 재리뷰 2 잔여 지적 정리(수리검 등속, 빗나감 즉시 반환, 교차 검사 무할당) (`.codex-out/ACT-A3d-request.md`) | claude-2 | 진행 중 | ACT-A3 | 브라우저 재현 |
+| ACT-A3 | 원거리·돌진 적 씬 구현, 회피 전투 연동, A2 던전 종료 지적 해결 (`.codex-out/ACT-A3-request.md`) | claude-2 | 완료(재리뷰 2: 중간 1 근거리 수리검 속도 보정 경계, 낮음 2 빗나감 후 풀 반환 300ms 지연·교차 검사 배열 할당 → ACT-A3d). 폰 2026-12-08 스테이지 146(원거리·돌진 등장) 72.9fps·jank 0 | ACT-A2, ACT-DES | 캡처·브라우저 재현 |
+| ACT-A3d | ACT-A3 재리뷰 2 잔여 지적 정리(수리검 등속, 빗나감 즉시 반환, 교차 검사 무할당) (`.codex-out/ACT-A3d-request.md`) | claude-2 | 완료(리뷰 낮음 1: segHitsBox 구조분해 교환 배열 → ACT-A4에서 정리) | ACT-A3 | 브라우저 재현 |
 | ACT-A4/A6 | 보스 패턴·무기별 마무리 일격 | claude-2(씬) | 대기 | ACT-A3 | - |
 | DOC-01 | 협업 문서 정비: AGENTS, CLAUDE(작업 흐름 포함), SPEC, TASKS, DESIGN | claude-main + 사용자 | 진행 | — | 사용자 확인 |
 
