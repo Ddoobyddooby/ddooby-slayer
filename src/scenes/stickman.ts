@@ -193,6 +193,31 @@ export const HEAVY_MOVES: Record<HeavyMove, Pose[]> = {
   ],
 };
 
+/**
+ * Finishing strike per weapon family, played instead of the heavy move when the blow ends the wave:
+ * [gather, strike, recover], same keyframe timing as HEAVY_MOVES.
+ */
+export const FAMILY_FINISHERS: Record<HeroFamily, Pose[]> = {
+  // iaido flash: blade pulled to the hip, one flat stroke, low recovery
+  sword: [
+    pose({ lean: -16, hipY: 9, aF: -42, eF: 125, w: 0, aB: 62, eB: 40, lF: 36, kF: -40, lB: -30, kB: -18 }),
+    pose({ lean: 38, hipY: 11, aF: 98, eF: 0, w: 0, aB: -85, eB: 10, lF: 66, kF: -18, lB: -52, kB: -4 }),
+    pose({ lean: 26, hipY: 14, aF: 30, eF: 5, w: -5, aB: -60, eB: 20, lF: 60, kF: -24, lB: -46, kB: -8 }),
+  ],
+  // rising spin: staff wound behind the back, big low-to-high arc, held upright
+  staff: [
+    pose({ lean: 24, hipY: 12, aF: -75, eF: 55, w: -50, aB: -55, eB: 70, lF: 56, kF: -60, lB: -34, kB: -36 }),
+    pose({ lean: -14, hipY: -8, aF: 172, eF: 0, w: 20, aB: 150, eB: 10, lF: 16, kF: 0, lB: -16, kB: 0 }),
+    pose({ lean: -4, hipY: -2, aF: 182, eF: 8, w: 10, aB: 160, eB: 15, lF: 22, kF: -6, lB: -22 }),
+  ],
+  // cross slash: both hands gathered low, then crossing through the target
+  claw: [
+    pose({ lean: 22, hipY: 11, aF: 15, eF: 105, w: -10, aB: 15, eB: 105, lF: 54, kF: -50, lB: -34, kB: -26 }),
+    pose({ lean: 34, hipY: 8, aF: 118, eF: 5, w: 45, aB: 62, eB: 8, lF: 62, kF: -20, lB: -48, kB: -6 }),
+    pose({ lean: 26, hipY: 7, aF: 126, eF: 0, w: 55, aB: 70, eB: 5, lF: 56, kF: -22, lB: -44, kB: -8 }),
+  ],
+};
+
 interface TrailSample {
   bx: number;
   by: number;

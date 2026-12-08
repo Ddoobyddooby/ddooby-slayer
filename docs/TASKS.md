@@ -52,7 +52,7 @@
 | ACT-A3d | ACT-A3 재리뷰 2 잔여 지적 정리(수리검 등속, 빗나감 즉시 반환, 교차 검사 무할당) (`.codex-out/ACT-A3d-request.md`) | claude-2 | 완료(리뷰 낮음 1: segHitsBox 구조분해 교환 배열 → ACT-A4에서 정리) | ACT-A3 | 브라우저 재현 |
 | ACT-A4 | 보스 패턴 3종 씬 구현(내려찍기·졸개 소환·광폭화, 스테이지 보스만) (`.codex-out/ACT-A4-request.md`) | claude-2 | 완료(codex 리뷰 1 → 수정 1·2, 재리뷰 1·2는 codex 사용 한도로 claude-main 대리 — 사용자 승인 2026-12-08. 보스전 +0~3.7%, 내려찍기 자동 전투 회피 0%) | ACT-A3 | 브라우저 재현 |
 | ACT-A4b | 보스 패턴 첫 발동 앞당김(내려찍기 5→1.5s, 소환 8→3s; 폰 145 보스전 3.6s에 패턴 0회) (`.codex-out/ACT-A4b-request.md`) | claude-2 | 완료(claude-main 확인. 20초 보스전 받은 피해 10→13) | ACT-A4 | 브라우저 재현 |
-| ACT-A6 | 무기별 마무리 일격 | claude-2(씬) | 대기(사용자 지시 시 시작) | ACT-A4 | - |
+| ACT-A6 | 무기별 마무리 일격 (검 발도 일섬·봉 회전 올려치기·클로 X자) | claude-2(씬) | 완료(2026-12-08, codex-main 재리뷰 1 통과. 마지막 적·보스 처치 강타에만, 수치·rng 불변) | ACT-A4 | - |
 | DOC-01 | 협업 문서 정비: AGENTS, CLAUDE(작업 흐름 포함), SPEC, TASKS, DESIGN | claude-main + 사용자 | 진행 | — | 사용자 확인 |
 
 ## §2 백로그 (우선순위는 사용자 결정)

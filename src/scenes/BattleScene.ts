@@ -18,7 +18,7 @@ import { tryParseGearId } from '../core/state';
 import { store } from '../game/store';
 import { PLACES, placeFor, type Ambient, type Place } from './BootScene';
 import { Backdrop } from './backdrop';
-import { FAMILY_SWINGS, FAMILY_WEAPON, HEAVY_MOVES, HERO_SWINGS, POSES, Stickman, type HeadKind, type HeavyMove, type HeroFamily, type WeaponKind } from './stickman';
+import { FAMILY_FINISHERS, FAMILY_SWINGS, FAMILY_WEAPON, HEAVY_MOVES, HERO_SWINGS, POSES, Stickman, type HeadKind, type HeavyMove, type HeroFamily, type WeaponKind } from './stickman';
 import { Ragdoll } from './ragdoll';
 import { FxPool } from './fxPool';
 
@@ -181,6 +181,13 @@ const FONT = 'Jua, "Arial Rounded MT Bold", sans-serif';
 type DmgKind = 'normal' | 'heavy' | 'crit' | 'skill' | 'hurt' | 'gold' | 'miss' | 'dodge';
 
 /** How a hit moves its victim: shove distance, pop into the air, and launch strength if it kills. */
+/** Finisher knock-back per weapon family (visual only, the target is the last one standing). */
+const FINISHER_HITFX: Record<HeroFamily, HitFx> = {
+  sword: { push: 46, launch: { vx: 1.3, vy: 0.5 } },
+  staff: { push: 18, lift: true, launch: { vx: 0.4, vy: 1.5 } },
+  claw: { push: 30, launch: { vx: 0.9, vy: 0.7 } },
+};
+
 interface HitFx {
   push?: number;
   lift?: boolean;
@@ -578,7 +585,7 @@ export class BattleScene extends Phaser.Scene {
   }
 
   /** One ink stamp from the 'ink' atlas: pops in, then fades (pooled). */
-  private inkStamp(x: number, y: number, frame: string, tint: number, o: { s: number; to?: number; a?: number; ang?: number; dur?: number; sy?: number; depth?: number; flip?: boolean }, ang?: number): void {
+  private inkStamp(x: number, y: number, frame: string, tint: number, o: { s: number; to?: number; a?: number; ang?: number; dur?: number; sy?: number; depth?: number; flip?: boolean; spin?: number }, ang?: number): void {
     const t = this.tinted('ink', frame, tint);
     const img = this.fx
       .acquire(x, y, t.key, t.frame)
@@ -594,6 +601,7 @@ export class BattleScene extends Phaser.Scene {
       scaleX: to,
       scaleY: o.sy !== undefined ? o.sy * (to / o.s) : to,
       alpha: 0,
+      ...(o.spin ? { angle: img.angle + o.spin } : {}),
       duration: o.dur ?? 260,
       ease: 'Quad.Out',
       onComplete: () => this.fx.release(img),
@@ -637,11 +645,11 @@ export class BattleScene extends Phaser.Scene {
   }
 
   /** A razor line slicing across the target. */
-  private cutLine(x: number, y: number, big: boolean, color = 0xffffff): void {
+  private cutLine(x: number, y: number, big: boolean, color = 0xffffff, angle?: number): void {
     const cut = this.fx
       .acquire(x, y, 'cut')
       .setDepth(23)
-      .setAngle(Phaser.Math.Between(-40, 40) + (this.rng() < 0.5 ? 0 : 180))
+      .setAngle(angle ?? Phaser.Math.Between(-40, 40) + (this.rng() < 0.5 ? 0 : 180))
       .setTint(color)
       .setScale(0, big ? 1.4 : 1);
     // brush stroke under the bright edge: thin for a slash, wide with a splash at the end for a heavy blow
@@ -1180,6 +1188,28 @@ export class BattleScene extends Phaser.Scene {
   }
 
   /**
+   * Finisher marks around the blow, per weapon family: sword = one flat ink stroke, staff = a rising spin arc,
+   * claw = two crossing cuts. Each ends in an ink blot where it lands; only pooled stamps and cut sprites are used.
+   */
+  private finisherFx(x: number, y: number, family: HeroFamily, f: 1 | -1, color: number): void {
+    this.rng(); // the plain cut draws one die for its angle: the finisher draws it too, so later rolls match
+    if (family === 'sword') {
+      this.cutLine(x, y, true, color, f > 0 ? -4 : 184);
+      this.inkStamp(x, y, 'sweep', INK, { s: 1.05, sy: 0.4, to: 1.3, a: 0.9, ang: f > 0 ? 0 : 180, dur: 280, depth: 22 });
+    } else if (family === 'staff') {
+      this.inkStamp(x - f * 6, y + 10, 'sweep', 0x7fb5a5, { s: 1.15, sy: 0.55, to: 1.3, a: 0.8, ang: f * 70, spin: f * -150, dur: 300, depth: 22 });
+      this.inkStamp(x, y, 'sweep', INK, { s: 0.9, sy: 0.35, to: 1.1, a: 0.85, ang: f * 90, dur: 260, depth: 22 });
+      this.familyMark(x, y, 'staff', f, true);
+    } else {
+      this.cutLine(x, y, true, color, 38);
+      this.cutLine(x, y, true, color, -38);
+      this.inkStamp(x, y, 'sweep', 0xb5645a, { s: 1, sy: 0.4, to: 1.2, a: 0.85, ang: 38, dur: 250, depth: 22 });
+      this.inkStamp(x, y, 'sweep', 0xb5645a, { s: 1, sy: 0.4, to: 1.2, a: 0.85, ang: -38, dur: 250, depth: 22 });
+    }
+    this.inkStamp(x, y, 'splash', INK, { s: 0.6, to: 1.5, a: 0.9, ang: this.fxRand() * 360, dur: 300 });
+  }
+
+  /**
    * Dash to the target leaving afterimages, then a light swing or a heavy move with
    * anticipation, squash & stretch and a bigger impact. The last strike walks home.
    */
@@ -1203,11 +1233,13 @@ export class BattleScene extends Phaser.Scene {
       }
       return;
     }
-    const move: HeavyMove | null = heavy ? HEAVY_ORDER[this.heavyIdx++ % HEAVY_ORDER.length] : null;
+    const move: HeavyMove | null = heavy ? HEAVY_ORDER[this.heavyIdx++ % HEAVY_ORDER.length] : null; // still advances on a finisher: the next heavy move keeps its place
+    // a heavy blow that should end the wave (last living non-minion enemy, boss included) gets the weapon family's finisher: looks only, the damage is rolled as usual
+    const finisher = heavy && !t.minion && t.hp.cmp(dmg) <= 0 && !this.aliveEnemies().some((e) => e !== t && !e.minion);
     const hero = this.hero.root;
     const f: 1 | -1 = t.root.x >= hero.x ? 1 : -1;
     this.hero.setFacing(f);
-    const reach = STRIKE_DIST + (move === 'thrust' ? 22 : move === 'kick' ? -10 : 0);
+    const reach = STRIKE_DIST + (move === 'thrust' ? 22 : move === 'kick' ? -10 : 0); // a finisher keeps the heavy move's stop distance: same dash, same rng draws
     const dest = t.root.x - f * reach;
     this.heroLane = t.laneY - GROUND_Y; // step into the target's depth lane
     const dist = Math.abs(dest - hero.x);
@@ -1217,7 +1249,7 @@ export class BattleScene extends Phaser.Scene {
     // wind-up: light swings barely have one, heavy moves coil up first (anticipation)
     const windMs = move ? 120 * k : 0;
     const swings = FAMILY_SWINGS[look.family];
-    const poses = move ? HEAVY_MOVES[move] : swings[this.swingIdx++ % swings.length];
+    const poses = finisher ? FAMILY_FINISHERS[look.family] : move ? HEAVY_MOVES[move] : swings[this.swingIdx++ % swings.length];
     // the blow lands on the strike pose's timeline mark (not a separate timer): impactAt after the sequence starts
     const impactAt = Math.max(dashMs, windMs) + (move ? 55 : 40) * k;
     const p0 = Math.max(35, dashMs, windMs) + 5 * k;
@@ -1227,7 +1259,7 @@ export class BattleScene extends Phaser.Scene {
         [poses[1], (move ? 60 : 45) * k, { at: impactAt - p0, cb: () => impact() }],
         [poses[2], (move ? 170 : 90) * k],
       ],
-      { trail: move !== 'kick', onEnd: last ? () => this.releaseHold(hold, 'pose') : undefined }, // released only when the last pose ended/was replaced AND its hit landed
+      { trail: finisher || move !== 'kick', onEnd: last ? () => this.releaseHold(hold, 'pose') : undefined }, // released only when the last pose ended/was replaced AND its hit landed
     );
 
     if (dashMs > 0) {
@@ -1251,7 +1283,7 @@ export class BattleScene extends Phaser.Scene {
       // stretch tall while coiling; the jump actually leaves the ground
       this.heroSquash(0.92, 1.1, Math.max(windMs, dashMs), 60);
       this.time.delayedCall(Math.max(windMs, dashMs) * 0.6, () => this.glint());
-      if (move === 'jump') {
+      if (move === 'jump' && !finisher) {
         this.tweens.add({ targets: this.jump, v: -62 * HK, duration: Math.max(windMs, dashMs), ease: 'Quad.Out' });
         this.tweens.add({ targets: this.jump, v: 0, delay: Math.max(windMs, dashMs), duration: 55 * k, ease: 'Quad.In' });
       }
@@ -1269,9 +1301,15 @@ export class BattleScene extends Phaser.Scene {
       }
       const c = this.chest(v);
       const finishing = !!move && !v.boss && this.aliveEnemies().length === 1 && v.hp.cmp(dmg) <= 0;
-      this.cutLine(c.x, c.y, crit || !!move, crit ? 0xffd23f : move ? 0xffb38a : 0xffffff);
-      this.familyMark(c.x, c.y, look.family, f, crit || !!move);
-      const fx: HitFx = !move
+      const cutColor = crit ? 0xffd23f : move ? 0xffb38a : 0xffffff;
+      if (finisher) this.finisherFx(c.x, c.y, look.family, f, cutColor);
+      else {
+        this.cutLine(c.x, c.y, crit || !!move, cutColor);
+        this.familyMark(c.x, c.y, look.family, f, crit || !!move);
+      }
+      const fx: HitFx = finisher
+        ? FINISHER_HITFX[look.family]
+        : !move
         ? {}
         : move === 'kick'
           ? { push: 70, launch: { vx: 1.7, vy: 0.6 } }
@@ -1285,7 +1323,7 @@ export class BattleScene extends Phaser.Scene {
       if (move) {
         this.heroSquash(1.1, 0.9, 50, 160); // land the blow: squash
         this.cameras.main.shake(110, move === 'jump' ? 0.01 : 0.006);
-        if (move === 'jump') this.dust.explode(10, hero.x + f * 20, this.heroFootY);
+        if (move === 'jump' && !finisher) this.dust.explode(10, hero.x + f * 20, this.heroFootY);
       }
       if (finishing) {
         // last enemy of the wave: a beat of slow motion
